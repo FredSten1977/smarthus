@@ -4,11 +4,16 @@
 
 ## Slik henger det sammen
 
-- **`web/`** er selve appen. Den publiseres med GitHub Pages.
-- **`supabase/functions/smarthus/`** er en liten tjeneste i Supabase som snakker med Hue-skyen og Plejd-skyen. Appen snakker bare med denne.
-- **`supabase/migrations/`** lager tabellen der innstillinger lagres. Passord og nøkler krypteres.
+- **`web/`** er selve appen (nettsiden).
+- **`worker/`** er en liten tjeneste i Cloudflare (en *Worker*) som snakker med Hue-skyen og Plejd-skyen. Den samme Workeren serverer også appen, så alt ligger på én adresse: `https://smarthus.<ditt-navn>.workers.dev`. Tjenesten ligger under `/api`.
+- Innstillinger lagres i Cloudflare **Workers KV** (navnerommet `smarthus-kv`). Passord og nøkler krypteres.
+- Alt bruker bare Cloudflares gratisplan, og tjenesten settes aldri på pause.
 
-Appen er beskyttet med en egen appkode som du velger første gang.
+## Utrulling
+
+Cloudflare henter koden fra GitHub selv (*Workers Builds*, med i gratisplanen). Hver gang `main` endres, bygges og legges ny versjon ut automatisk. Oppsettet i Cloudflare er: Worker `smarthus`, rotmappe `worker`, deploy-kommando `npx wrangler deploy`.
+
+Krypteringsnøkkelen lages automatisk første gang og ligger i KV-lageret. Ikke legg inn en `SMARTHUS_SECRET` senere, for da kan lagrede passord ikke leses.
 
 ## Plejd
 

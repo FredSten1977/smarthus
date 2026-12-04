@@ -1,3 +1,0 @@
-[functions.smarthus]
-# Appen bruker sin egen appkode i stedet for Supabase-innlogging.
-verify_jwt = false

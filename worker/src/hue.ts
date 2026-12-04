@@ -36,7 +36,7 @@ async function tokenRequest(app: HueApp, body: Record<string, string>): Promise<
     },
     body: new URLSearchParams(body).toString(),
   });
-  const data = await resp.json().catch(() => ({}));
+  const data = (await resp.json().catch(() => ({}))) as any;
   if (!resp.ok || typeof data?.access_token !== "string") {
     throw new HueError(`Hue-innlogging feilet (${resp.status})`);
   }
@@ -80,7 +80,7 @@ export class HueClient {
       },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
-    const data = await resp.json().catch(() => ({}));
+    const data = (await resp.json().catch(() => ({}))) as any;
     if (!resp.ok) throw new HueError(`Hue svarte ${resp.status}`);
     return data;
   }

@@ -1,5 +1,6 @@
 // Smarthus: én liten tjeneste som styrer Plejd og Philips Hue via skyen.
-// Kjører som en Supabase Edge Function. Appen (nettsiden i /web) snakker bare med denne.
+// Kjører som en Cloudflare Worker. Den samme Workeren serverer også appen (nettsiden i /web),
+// og tjenesten ligger under /api på samme adresse.
 
 import * as plejd from "./plejd.ts";
 import * as hue from "./hue.ts";
@@ -15,7 +16,6 @@ const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...CORS, "Content-Type": "application/json" } });
 
 const SITE_MAX_AGE_MS = 6 * 60 * 60 * 1000;
-const FUNCTION_URL = `${Deno.env.get("SUPABASE_URL")}/functions/v1/smarthus`;
 
 // ---------- Plejd-hjelpere ----------
 
@@ -220,8 +220,8 @@ async function recallScene(id: string) {
 async function handle(req: Request): Promise<Response> {
   if (req.method === "OPTIONS") return new Response(null, { headers: CORS });
   const url = new URL(req.url);
-  const path = url.pathname.replace(/^.*?\/smarthus/, "") || "/";
-  const body = req.method === "POST" ? await req.json().catch(() => ({})) : {};
+  const path = url.pathname.replace(/^\/api/, "") || "/";
+  const body = req.method === "POST" ? (await req.json().catch(() => ({}))) as any : {};
 
   // Åpne endepunkter
   if (path === "/status" && req.method === "GET") {
@@ -230,7 +230,7 @@ async function handle(req: Request): Promise<Response> {
       plejd: (await store.getKv("plejd_creds")) !== null,
       hueApp: (await store.getKv("hue_app")) !== null,
       hue: (await store.getKv("hue_tokens")) !== null,
-      hueCallbackUrl: `${FUNCTION_URL}/hue/callback`,
+      hueCallbackUrl: `${url.origin}/api/hue/callback`,
     });
   }
   if (path === "/setup" && req.method === "POST") {
@@ -336,11 +336,17 @@ async function handle(req: Request): Promise<Response> {
   }
 }
 
-Deno.serve(async (req) => {
-  try {
-    return await handle(req);
-  } catch (e) {
-    console.error(e);
-    return json({ error: "Intern feil" }, 500);
-  }
-});
+export default {
+  async fetch(req: Request, env: store.Env): Promise<Response> {
+    const url = new URL(req.url);
+    // Alt utenom /api er selve appen (filene i /web).
+    if (url.pathname !== "/api" && !url.pathname.startsWith("/api/")) return env.ASSETS.fetch(req);
+    store.init(env);
+    try {
+      return await handle(req);
+    } catch (e) {
+      console.error(e);
+      return json({ error: "Intern feil" }, 500);
+    }
+  },
+} satisfies ExportedHandler<store.Env>;

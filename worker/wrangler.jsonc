@@ -1,0 +1,18 @@
+// Oppsett for Cloudflare Worker «smarthus». Brukes av GitHub Actions ved utrulling.
+// Bare funksjoner som er med i Cloudflares gratisplan er i bruk (Workers, statiske filer og KV).
+{
+  "name": "smarthus",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": true,
+  // Appen (nettsiden) serveres fra samme Worker. Alt under /api går til koden.
+  "assets": {
+    "directory": "../web",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*", "/api"]
+  },
+  "kv_namespaces": [
+    { "binding": "SMARTHUS_KV", "id": "52d8c2100b41401bb7ff032ec3978450" }
+  ],
+  "observability": { "enabled": true }
+}

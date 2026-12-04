@@ -1,2 +1,2 @@
-// Adressen til tjenesten i Supabase. Fylles inn når prosjektet er opprettet.
-window.SMARTHUS_API = "https://DITT-PROSJEKT.supabase.co/functions/v1/smarthus";
+// Tjenesten ligger på samme adresse som appen, under /api (Cloudflare Worker «smarthus»).
+window.SMARTHUS_API = location.origin + "/api";
