@@ -64,7 +64,7 @@ export async function login(email: string, password: string): Promise<string> {
     headers: parseHeaders(),
     body: JSON.stringify({ username: email.trim().toLowerCase(), password }),
   });
-  const data = await resp.json().catch(() => ({}));
+  const data = (await resp.json().catch(() => ({}))) as any;
   if (resp.ok && typeof data?.sessionToken === "string") return data.sessionToken;
   if (data?.code === PARSE_INVALID_LOGIN) throw new PlejdAuthError("Feil e-post eller passord for Plejd");
   throw new PlejdError(`Plejd-innlogging feilet (${resp.status})`);
@@ -76,7 +76,7 @@ async function callFunction(token: string, name: string, body: unknown): Promise
     headers: parseHeaders(token),
     body: JSON.stringify(body ?? {}),
   });
-  const data = await resp.json().catch(() => ({}));
+  const data = (await resp.json().catch(() => ({}))) as any;
   if (data?.code === PARSE_INVALID_SESSION) throw new PlejdAuthError("Plejd-økten er utløpt");
   if (!resp.ok) throw new PlejdError(`Plejd ${name} feilet (${resp.status})`);
   return data?.result;
@@ -259,32 +259,31 @@ export class GatewaySession {
     return s;
   }
 
-  private connect(auth: GatewayAuth, timeoutMs: number): Promise<void> {
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new PlejdError("Fikk ikke kontakt med Plejd-gatewayen (tidsavbrudd)")), timeoutMs);
-      // Deno tillater egne headere på WebSocket.
-      // @ts-ignore: ikke-standard parameter
-      this.ws = new WebSocket(GATEWAY_WS_URL, {
+  private async connect(auth: GatewayAuth, timeoutMs: number): Promise<void> {
+    // Cloudflare Workers åpner utgående WebSocket med fetch og «Upgrade»-header.
+    let resp: Response;
+    try {
+      resp = await fetch(GATEWAY_WS_URL.replace(/^wss:/, "https:"), {
         headers: {
+          Upgrade: "websocket",
           "Client-Type": "app",
           Authorization: `Bearer ${auth.token}`,
           "Site-ID": auth.siteId,
           "Resource-Set-ID": auth.resourceSetId,
           "Client-ID": auth.installationId,
         },
+        signal: AbortSignal.timeout(timeoutMs),
       });
-      this.ws.onopen = () => {
-        clearTimeout(timer);
-        this.send({ op: "subscribe", topic: ["control.out"] });
-        this.send({ op: "subscribe", topic: ["mesh.out"] });
-        resolve();
-      };
-      this.ws.onerror = () => {
-        clearTimeout(timer);
-        reject(new PlejdError("Plejd-gatewayen avviste tilkoblingen"));
-      };
-      this.ws.onmessage = (e) => this.onFrame(String(e.data));
-    });
+    } catch {
+      throw new PlejdError("Fikk ikke kontakt med Plejd-gatewayen (tidsavbrudd)");
+    }
+    const ws = (resp as Response & { webSocket?: WebSocket | null }).webSocket;
+    if (resp.status !== 101 || !ws) throw new PlejdError("Plejd-gatewayen avviste tilkoblingen");
+    (ws as WebSocket & { accept(): void }).accept();
+    this.ws = ws;
+    ws.addEventListener("message", (e) => this.onFrame(typeof e.data === "string" ? e.data : new TextDecoder().decode(e.data as ArrayBuffer)));
+    this.send({ op: "subscribe", topic: ["control.out"] });
+    this.send({ op: "subscribe", topic: ["mesh.out"] });
   }
 
   private send(msg: unknown) {
