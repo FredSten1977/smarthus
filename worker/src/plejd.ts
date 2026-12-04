@@ -26,6 +26,8 @@ const PARSE_INVALID_SESSION = 209;
 
 export class PlejdAuthError extends Error {}
 export class PlejdError extends Error {}
+/** Gatewayen svarte 403 for denne Resource-Set-ID-en. */
+export class PlejdForbiddenError extends PlejdError {}
 
 export interface PlejdLight {
   address: number;
@@ -39,6 +41,12 @@ export interface PlejdSite {
   siteId: string;
   title: string;
   resourceSetId: string | null;
+  /** Alle Resource-Set-ID-er som kan gi fjernstyring, den beste først. */
+  resourceSetIds?: string[];
+  /** hasRemoteControlAccess fra getSiteList (null hvis ukjent). */
+  remoteAccess?: boolean | null;
+  /** Kort oppsummering av site-data uten personopplysninger, for feilsøking. */
+  debug?: string;
   hasGateway: boolean;
   rooms: { roomId: string; title: string }[];
   lights: PlejdLight[];
@@ -95,7 +103,11 @@ export async function fetchSite(token: string): Promise<PlejdSite> {
   const result = await callFunction(token, "getSiteById", { siteId });
   const site = Array.isArray(result) ? result[0] : result;
   if (!site || typeof site !== "object") throw new PlejdError("Uventet svar fra Plejd (site mangler)");
-  return parseSite(site as Record<string, any>);
+  const parsed = parseSite(site as Record<string, any>);
+  const access = first?.hasRemoteControlAccess ?? first?.site?.hasRemoteControlAccess;
+  parsed.remoteAccess = typeof access === "boolean" ? access : null;
+  parsed.debug = JSON.stringify({ siteList: Object.keys(first ?? {}).sort(), siteListSite: Object.keys(first?.site ?? {}).sort(), ...JSON.parse(parsed.debug ?? "{}") });
+  return parsed;
 }
 
 export function parseSite(site: Record<string, any>): PlejdSite {
@@ -144,11 +156,23 @@ export function parseSite(site: Record<string, any>): PlejdSite {
     resourceSetId = resourceSets[0].objectId;
   }
 
+  const ids: string[] = [];
+  for (const g of gateways) if (typeof g?.resourceSetId === "string" && g.resourceSetId) ids.push(g.resourceSetId);
+  for (const r of resourceSets) if (typeof r?.objectId === "string" && r.objectId) ids.push(r.objectId);
+  const resourceSetIds = [...new Set(resourceSetId ? [resourceSetId, ...ids] : ids)];
+  const debug = JSON.stringify({
+    gateways: gateways.map((g) => Object.keys(obj(g)).sort()),
+    gatewayHasResourceSetId: gateways.map((g) => typeof g?.resourceSetId === "string"),
+    resourceSets: resourceSets.map((r) => Object.keys(obj(r)).sort()),
+  });
+
   const meta = obj(site.site);
   return {
     siteId: String(meta.siteId ?? site.siteId ?? ""),
     title: String(meta.title ?? site.title ?? "Plejd"),
     resourceSetId,
+    resourceSetIds,
+    debug,
     hasGateway: gateways.length > 0,
     rooms,
     lights,
@@ -287,7 +311,8 @@ export class GatewaySession {
     if (resp.status !== 101 || !ws) {
       const detail = (await resp.text().catch(() => "")).slice(0, 300);
       console.error("Plejd-gateway svarte", resp.status, resp.headers.get("content-type"), detail);
-      throw new PlejdError(`Plejd-gatewayen avviste tilkoblingen (${resp.status}${detail ? ": " + detail.slice(0, 120) : ""})`);
+      const Err = resp.status === 403 ? PlejdForbiddenError : PlejdError;
+      throw new Err(`Plejd-gatewayen avviste tilkoblingen (${resp.status}${detail ? ": " + detail.slice(0, 120) : ""})`);
     }
     (ws as WebSocket & { accept(): void }).accept();
     this.ws = ws;
