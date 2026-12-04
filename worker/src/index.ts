@@ -63,13 +63,36 @@ async function installationId(): Promise<string> {
 }
 
 async function withGateway<T>(fn: (gw: plejd.GatewaySession, site: plejd.PlejdSite) => Promise<T>): Promise<T> {
-  const site = await plejdSite();
-  if (!site.hasGateway || !site.resourceSetId) {
+  let site = await plejdSite();
+  // Eldre lagrede anlegg mangler listen over Resource-Set-ID-er: hent på nytt.
+  if (!site.resourceSetIds) site = await plejdSite(true);
+  const candidates = site.resourceSetIds?.length ? site.resourceSetIds : site.resourceSetId ? [site.resourceSetId] : [];
+  if (!site.hasGateway || candidates.length === 0) {
     throw new plejd.PlejdError("Fant ingen Plejd-gateway med fjernstyring på anlegget");
   }
   const instId = await installationId();
   return await withPlejdToken(async (token) => {
-    const gw = await plejd.GatewaySession.open({ token, siteId: site.siteId, resourceSetId: site.resourceSetId!, installationId: instId });
+    let gw: plejd.GatewaySession | null = null;
+    for (const resourceSetId of candidates) {
+      try {
+        gw = await plejd.GatewaySession.open({ token, siteId: site.siteId, resourceSetId, installationId: instId });
+        break;
+      } catch (e) {
+        if (!(e instanceof plejd.PlejdForbiddenError)) throw e;
+      }
+    }
+    if (!gw) {
+      console.error("Plejd 403 for alle Resource-Set-ID-er", {
+        candidates: candidates.length,
+        remoteAccess: site.remoteAccess,
+        debug: site.debug,
+      });
+      throw new plejd.PlejdForbiddenError(
+        site.remoteAccess === false
+          ? "Plejd-kontoen din har ikke tilgang til fjernstyring. Slå på fjernstyring for kontoen i Plejd-appen."
+          : "Plejd-gatewayen avviste tilkoblingen (403). Sjekk at fjernstyring er slått på for kontoen i Plejd-appen.",
+      );
+    }
     try {
       return await fn(gw, site);
     } finally {
