@@ -274,11 +274,16 @@ export class GatewaySession {
         },
         signal: AbortSignal.timeout(timeoutMs),
       });
-    } catch {
-      throw new PlejdError("Fikk ikke kontakt med Plejd-gatewayen (tidsavbrudd)");
+    } catch (e) {
+      console.error("Plejd-gateway fetch feilet", e);
+      throw new PlejdError(`Fikk ikke kontakt med Plejd-gatewayen (${(e as Error)?.name === "TimeoutError" ? "tidsavbrudd" : (e as Error)?.message})`);
     }
     const ws = (resp as Response & { webSocket?: WebSocket | null }).webSocket;
-    if (resp.status !== 101 || !ws) throw new PlejdError("Plejd-gatewayen avviste tilkoblingen");
+    if (resp.status !== 101 || !ws) {
+      const detail = (await resp.text().catch(() => "")).slice(0, 300);
+      console.error("Plejd-gateway svarte", resp.status, resp.headers.get("content-type"), detail);
+      throw new PlejdError(`Plejd-gatewayen avviste tilkoblingen (${resp.status}${detail ? ": " + detail.slice(0, 120) : ""})`);
+    }
     (ws as WebSocket & { accept(): void }).accept();
     this.ws = ws;
     ws.addEventListener("message", (e) => this.onFrame(typeof e.data === "string" ? e.data : new TextDecoder().decode(e.data as ArrayBuffer)));
