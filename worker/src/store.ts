@@ -1,6 +1,6 @@
 // Lagring av innstillinger i Cloudflare Workers KV (navnerommet bundet som SMARTHUS_KV).
 // Bare denne tjenesten kan lese det. Passord og nøkler krypteres i tillegg med AES-GCM,
-// med en nøkkel fra Worker-hemmeligheten SMARTHUS_SECRET.
+// med en nøkkel fra Worker-hemmeligheten SMARTHUS_SECRET, eller en nøkkel som lages automatisk.
 
 export interface Env {
   SMARTHUS_KV: KVNamespace;
@@ -14,8 +14,8 @@ let secret: string | undefined;
 /** Kalles først i hver forespørsel. */
 export function init(env: Env) {
   kv = env.SMARTHUS_KV;
-  if (secret !== env.SMARTHUS_SECRET) cachedKey = null;
-  secret = env.SMARTHUS_SECRET;
+  if (env.SMARTHUS_SECRET && secret !== env.SMARTHUS_SECRET) cachedKey = null;
+  if (env.SMARTHUS_SECRET) secret = env.SMARTHUS_SECRET;
 }
 
 export async function getKv<T>(key: string): Promise<T | null> {
@@ -35,7 +35,16 @@ export async function deleteKv(key: string): Promise<void> {
 let cachedKey: CryptoKey | null = null;
 async function key(): Promise<CryptoKey> {
   if (cachedKey) return cachedKey;
-  if (!secret) throw new Error("SMARTHUS_SECRET mangler");
+  if (!secret) {
+    // Uten Worker-hemmeligheten lages en tilfeldig nøkkel første gang og lagres i KV.
+    // KV-lageret er uansett bare tilgjengelig for denne Workeren.
+    // Ikke legg til SMARTHUS_SECRET senere: da kan lagrede passord ikke leses lenger.
+    secret = (await getKv<string>("encryption_key")) ?? undefined;
+    if (!secret) {
+      secret = toB64(crypto.getRandomValues(new Uint8Array(32)));
+      await setKv("encryption_key", secret);
+    }
+  }
   const raw = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("smarthus:" + secret));
   cachedKey = await crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt", "decrypt"]);
   return cachedKey;

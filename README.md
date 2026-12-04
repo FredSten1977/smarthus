@@ -6,20 +6,14 @@
 
 - **`web/`** er selve appen (nettsiden).
 - **`worker/`** er en liten tjeneste i Cloudflare (en *Worker*) som snakker med Hue-skyen og Plejd-skyen. Den samme Workeren serverer også appen, så alt ligger på én adresse: `https://smarthus.<ditt-navn>.workers.dev`. Tjenesten ligger under `/api`.
-- Innstillinger lagres i Cloudflare **Workers KV** (navnerommet `smarthus-kv`). Passord og nøkler krypteres med en nøkkel som bare finnes i Cloudflare.
+- Innstillinger lagres i Cloudflare **Workers KV** (navnerommet `smarthus-kv`). Passord og nøkler krypteres.
 - Alt bruker bare Cloudflares gratisplan, og tjenesten settes aldri på pause.
 
 ## Utrulling
 
-Hver gang `main` endres, legger GitHub Actions (`.github/workflows/deploy.yml`) ut ny versjon på Cloudflare. Første gang lages også krypteringsnøkkelen `SMARTHUS_SECRET` automatisk.
+Cloudflare henter koden fra GitHub selv (*Workers Builds*, med i gratisplanen). Hver gang `main` endres, bygges og legges ny versjon ut automatisk. Oppsettet i Cloudflare er: Worker `smarthus`, rotmappe `worker`, deploy-kommando `npx wrangler deploy`.
 
-Det eneste som trengs er en API-nøkkel fra Cloudflare, lagret som hemmelighet i GitHub:
-
-1. Gå til Cloudflare: *My Profile → API Tokens → Create Token*, og velg malen **Edit Cloudflare Workers**. Velg kontoen din under *Account Resources* og trykk *Continue to summary → Create Token*. Kopier nøkkelen.
-2. Gå til GitHub-repoet: *Settings → Secrets and variables → Actions → New repository secret*. Navn: `CLOUDFLARE_API_TOKEN`, verdi: nøkkelen. Lagre.
-3. Gå til *Actions → Utrulling til Cloudflare → Run workflow*.
-
-Appen er beskyttet med en egen appkode som du velger første gang.
+Krypteringsnøkkelen lages automatisk første gang og ligger i KV-lageret. Ikke legg inn en `SMARTHUS_SECRET` senere, for da kan lagrede passord ikke leses.
 
 ## Plejd
 
