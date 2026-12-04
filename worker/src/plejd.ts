@@ -12,6 +12,9 @@
 export const PARSE_URL = "https://cloud.plejd.com/parse/";
 export const PARSE_APP_ID = "zHtVqXt8k4yFyk2QGmgp48D9xZr2G94xWYnF4dak";
 export const GATEWAY_WS_URL = "wss://ws-ie.api.plejd.cloud";
+// Cloudflare Workers sender ingen User-Agent av seg selv, og Plejd-gatewayen svarer
+// «403 Forbidden» på forespørsler uten. Vi sender derfor en vanlig User-Agent.
+const USER_AGENT = "Smarthus/1.0 (Cloudflare Worker)";
 
 const TYPE_DONT_RESPOND = 0x10;
 const CMD_GROUP_STATE_AND_LEVEL = 0x0098; // av/på + nivå til en utgang
@@ -53,6 +56,7 @@ function parseHeaders(token?: string): HeadersInit {
   const h: Record<string, string> = {
     "X-Parse-Application-Id": PARSE_APP_ID,
     "Content-Type": "application/json",
+    "User-Agent": USER_AGENT,
   };
   if (token) h["X-Parse-Session-Token"] = token;
   return h;
@@ -266,6 +270,7 @@ export class GatewaySession {
       resp = await fetch(GATEWAY_WS_URL.replace(/^wss:/, "https:"), {
         headers: {
           Upgrade: "websocket",
+          "User-Agent": USER_AGENT,
           "Client-Type": "app",
           Authorization: `Bearer ${auth.token}`,
           "Site-ID": auth.siteId,
