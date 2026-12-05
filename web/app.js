@@ -15,6 +15,7 @@ let data = null;
 let busy = false;
 let view = "home";
 let pollTimer = null;
+let activeSceneId = store.get("smarthus_active_scene"); // sist valgte egne scene
 let editMode = false; // «Endre» trykket: scene-knappene åpner redigering
 let draft = null; // scenen som redigeres: { id?, name, lights: Map<id, {on, brightness}> }
 
@@ -148,9 +149,10 @@ function render() {
         </div>
       </div>
       ${data.customScenes?.length
-        ? `<div class="chips">${data.customScenes.map((s) => `<button class="chip mine ${editMode ? "editing" : ""}" data-mine="${esc(s.id)}">${esc(s.name)}</button>`).join("")}</div>
+        ? `<div class="chips">${data.customScenes.map((s) => `<button class="chip mine ${editMode ? "editing" : ""} ${s.id === activeSceneId ? "active" : ""}" data-mine="${esc(s.id)}">${esc(s.name)}</button>`).join("")}</div>
            ${editMode ? `<p class="hint">Trykk på en scene for å endre den.</p>` : ""}`
         : `<p class="hint">Trykk «Ny scene», velg lysene og still nivået for hvert av dem.</p>`}
+      ${activeSceneCard()}
     ` : ""}
     ${data && data.scenes.length ? `<h3 class="section">Scener fra Hue og Plejd</h3><div class="chips">${data.scenes.map(sceneChip).join("")}</div>` : ""}
     ${rooms.length ? `<h3 class="section">Rom</h3>` : ""}
@@ -170,9 +172,13 @@ function render() {
     el.onclick = () => {
       const s = data.customScenes.find((x) => x.id === el.dataset.mine);
       if (editMode) return openSceneEditor(s);
+      setActiveScene(s.id);
+      render();
       activateScene(s.id, s.name);
     };
   });
+  document.getElementById("close-active")?.addEventListener("click", () => { setActiveScene(null); render(); });
+  document.getElementById("save-active")?.addEventListener("click", saveActiveScene);
   bindHome();
 }
 
@@ -227,6 +233,59 @@ function bindHome() {
   app.querySelectorAll("[data-scene]").forEach((el) => {
     el.onclick = () => activateScene(el.dataset.scene, el.textContent);
   });
+}
+
+function setActiveScene(id) {
+  activeSceneId = id;
+  if (id) store.set("smarthus_active_scene", id);
+  else store.del("smarthus_active_scene");
+}
+
+const activeScene = () => data?.customScenes?.find((s) => s.id === activeSceneId) ?? null;
+
+// Hvordan et lys står nå, i samme form som i en scene.
+function currentAsScene(l) {
+  return { id: l.id, on: !!l.on, brightness: l.on && l.dimmable ? l.brightness ?? 100 : undefined };
+}
+
+// Lysene i valgt scene, som en egen gruppe. Endringer styrer lysene med en gang,
+// men lagres i scenen først når du trykker «Lagre endringer i valgt scene».
+function activeSceneCard() {
+  const scene = activeScene();
+  if (!scene || editMode) return "";
+  const lights = scene.lights.map((x) => findLight(x.id)).filter(Boolean);
+  const changed = scene.lights.some((x) => {
+    const l = findLight(x.id);
+    if (!l || l.on === null) return false;
+    const now = currentAsScene(l);
+    return now.on !== x.on || (now.on && l.dimmable && Math.abs((now.brightness ?? 100) - (x.brightness ?? 100)) > 1);
+  });
+  return `
+    <section class="room active-scene">
+      <div class="room-head">
+        <h2>Valgt scene: ${esc(scene.name)}<span class="count">${lights.length} lys</span></h2>
+        <button class="link-btn" id="close-active" style="margin-top:0">Lukk</button>
+      </div>
+      ${lights.map(lightRow).join("")}
+      <button class="primary wide" id="save-active" ${changed ? "" : "disabled"}>Lagre endringer i valgt scene</button>
+      <p class="hint" style="margin:8px 0 10px">${changed ? "Du har endringer som ikke er lagret i scenen." : "Endre lysene over. Scenen endres først når du lagrer."}</p>
+    </section>`;
+}
+
+async function saveActiveScene(e) {
+  const scene = activeScene();
+  if (!scene) return;
+  e.target.disabled = true;
+  const lights = scene.lights.map((x) => {
+    const l = findLight(x.id);
+    return l && l.on !== null ? currentAsScene(l) : x;
+  });
+  try {
+    await api("/scenes/save", { method: "POST", body: { id: scene.id, name: scene.name, lights } });
+    scene.lights = lights;
+    toast(`Endringene i «${scene.name}» er lagret`);
+    render();
+  } catch (err) { toast(err.message); e.target.disabled = false; }
 }
 
 async function activateScene(id, name) {
