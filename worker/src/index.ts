@@ -5,6 +5,7 @@
 import * as plejd from "./plejd.ts";
 import * as hue from "./hue.ts";
 import * as store from "./store.ts";
+import * as voice from "./voice.ts";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -115,6 +116,43 @@ async function hueClient(): Promise<hue.HueClient> {
   return new hue.HueClient(tokens);
 }
 
+// ---------- Egne scener ----------
+// Lagres i KV under «custom_scenes». En scene er en liste med lys og hvordan de skal stå.
+
+interface CustomScene {
+  id: string; // «egen:<uuid>»
+  name: string;
+  lights: LightCommand[];
+}
+
+const getCustomScenes = async () => (await store.getKv<CustomScene[]>("custom_scenes")) ?? [];
+
+async function saveCustomScene(input: { id?: string; name: string; lights: LightCommand[] }): Promise<CustomScene> {
+  const name = input.name.trim().slice(0, 60);
+  if (!name) throw new InputError("Gi scenen et navn");
+  const lights = input.lights
+    .filter((l) => typeof l?.id === "string" && /^(plejd|hue):/.test(l.id))
+    .map((l) => ({
+      id: l.id,
+      on: l.on !== false,
+      ...(l.on !== false && typeof l.brightness === "number" ? { brightness: Math.max(1, Math.min(100, Math.round(l.brightness))) } : {}),
+    }));
+  if (!lights.length) throw new InputError("Velg minst ett lys i scenen");
+  const scenes = await getCustomScenes();
+  const key = name.toLocaleLowerCase("nb");
+  const existing = scenes.find((s) => (input.id ? s.id === input.id : s.name.toLocaleLowerCase("nb") === key));
+  if (scenes.some((s) => s !== existing && s.name.toLocaleLowerCase("nb") === key)) {
+    throw new InputError(`Det finnes allerede en scene som heter «${name}»`);
+  }
+  const scene = { id: existing?.id ?? `egen:${crypto.randomUUID()}`, name, lights };
+  const next = existing ? scenes.map((s) => (s === existing ? scene : s)) : [...scenes, scene];
+  next.sort((a, b) => a.name.localeCompare(b.name, "nb"));
+  await store.setKv("custom_scenes", next);
+  return scene;
+}
+
+class InputError extends Error {}
+
 // ---------- Samlet oversikt ----------
 
 interface Light {
@@ -195,7 +233,7 @@ async function overview() {
     r.lights.sort((a, b) => a.name.localeCompare(b.name, "nb"));
     r.scenes.sort((a, b) => a.name.localeCompare(b.name, "nb"));
   }
-  return { rooms: sorted, scenes: globalScenes, status };
+  return { rooms: sorted, scenes: globalScenes, customScenes: await getCustomScenes(), status };
 }
 
 // ---------- Kommandoer ----------
@@ -229,13 +267,38 @@ async function setLights(cmds: LightCommand[]) {
 }
 
 async function recallScene(id: string) {
-  if (id.startsWith("plejd:")) {
+  if (id.startsWith("egen:")) {
+    const scene = (await getCustomScenes()).find((s) => s.id === id);
+    if (!scene) throw new InputError("Fant ikke scenen");
+    const errors = await setLights(scene.lights);
+    if (errors.length) throw new Error(errors.join(", "));
+  } else if (id.startsWith("plejd:")) {
     await withGateway((gw) => gw.write(plejd.sceneCommand(Number(id.slice(6)))));
   } else if (id.startsWith("hue:")) {
     await (await hueClient()).recallScene(id.slice(4));
   } else {
     throw new Error("Ukjent scene");
   }
+}
+
+/** Tolker en talekommando og utfører den. Returnerer et svar Siri kan lese opp. */
+async function say(text: string): Promise<string> {
+  const o = await overview();
+  const scenes = [...o.customScenes, ...o.scenes, ...o.rooms.flatMap((r) => r.scenes)];
+  const intent = voice.parse(text, o.rooms, scenes);
+  if (intent.kind === "scene") {
+    await recallScene(intent.scene.id);
+  } else if (intent.kind === "save") {
+    // Lagrer alle lys slik de står nå. Lys med ukjent status tas ikke med.
+    const lights = o.rooms.flatMap((r) => r.lights).filter((l) => l.on !== null)
+      .map((l) => ({ id: l.id, on: !!l.on, brightness: l.on && l.dimmable ? l.brightness ?? 100 : undefined }));
+    const scene = await saveCustomScene({ name: intent.name, lights });
+    return voice.replyFor(intent, scene.lights.length);
+  } else if (intent.kind === "set") {
+    const errors = await setLights(voice.commandsFor(intent));
+    if (errors.length) return `Noe gikk galt: ${errors.join(", ")}`;
+  }
+  return voice.replyFor(intent);
 }
 
 // ---------- Ruter ----------
@@ -308,6 +371,28 @@ async function handle(req: Request): Promise<Response> {
       return json({ ok: true });
     }
 
+    if (path === "/scenes/save" && req.method === "POST") {
+      const scene = await saveCustomScene({
+        id: typeof body.id === "string" ? body.id : undefined,
+        name: String(body.name ?? ""),
+        lights: Array.isArray(body.lights) ? body.lights : [],
+      });
+      return json({ ok: true, scene });
+    }
+
+    if (path === "/scenes/delete" && req.method === "POST") {
+      const scenes = await getCustomScenes();
+      await store.setKv("custom_scenes", scenes.filter((s) => s.id !== body.id));
+      return json({ ok: true });
+    }
+
+    // Talekommando. Svarer med ren tekst, så Siri-snarveien kan lese svaret rett opp.
+    if (path === "/say" && (req.method === "POST" || req.method === "GET")) {
+      const text = String(body.text ?? url.searchParams.get("text") ?? "").slice(0, 300);
+      const reply = await say(text);
+      return new Response(reply, { headers: { ...CORS, "Content-Type": "text/plain; charset=utf-8" } });
+    }
+
     if (path === "/plejd/connect" && req.method === "POST") {
       const creds = { email: String(body.email ?? ""), password: String(body.password ?? "") };
       const token = await plejd.login(creds.email, creds.password);
@@ -354,7 +439,10 @@ async function handle(req: Request): Promise<Response> {
     return json({ error: "Ukjent forespørsel" }, 404);
   } catch (e) {
     const err = e as Error;
-    const status = err instanceof plejd.PlejdAuthError ? 400 : 502;
+    if (path === "/say") {
+      return new Response(`Noe gikk galt: ${err.message}`, { headers: { ...CORS, "Content-Type": "text/plain; charset=utf-8" } });
+    }
+    const status = err instanceof plejd.PlejdAuthError || err instanceof InputError ? 400 : 502;
     return json({ error: err.message }, status);
   }
 }

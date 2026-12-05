@@ -23,6 +23,12 @@ Plejd har ikke et offentlig API. Tjenesten bruker samme vei som Plejd-appen bruk
 
 Bruker det offisielle *Remote Hue API*. Det krever en app registrert på developers.meethue.com. Callback-adressen vises i appens innstillinger.
 
+## Scener og talestyring
+
+- **Mine scener** lagres i KV (nøkkelen `custom_scenes`) og kan blande Hue- og Plejd-lys. De lages og endres i appen.
+- **`/api/say`** tar imot en kommando på norsk (`{"text": "stue 30 prosent"}`) og svarer med ren tekst som Siri kan lese opp. Den forstår scenenavn, rom og lys med «på», «av», prosent, «lysere», «mørkere», «slå av alt» og «lagre scene <navn>». Tolkningen ligger i `worker/src/voice.ts`.
+- Oppskrift på Siri-snarveien står i appens innstillinger.
+
 ## Senere
 
 Yale Doorman, Mitsubishi varmepumpe og Arlo kan legges til som egne filer ved siden av `hue.ts` og `plejd.ts`.
