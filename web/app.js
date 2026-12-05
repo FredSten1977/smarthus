@@ -150,7 +150,7 @@ function render() {
       ${data.customScenes?.length
         ? `<div class="chips">${data.customScenes.map((s) => `<button class="chip mine ${editMode ? "editing" : ""}" data-mine="${esc(s.id)}">${esc(s.name)}</button>`).join("")}</div>
            ${editMode ? `<p class="hint">Trykk på en scene for å endre den.</p>` : ""}`
-        : `<p class="hint">Still inn lysene slik du vil ha dem, og trykk «Ny scene» for å lagre dem som en scene.</p>`}
+        : `<p class="hint">Trykk «Ny scene», velg lysene og still nivået for hvert av dem.</p>`}
     ` : ""}
     ${data && data.scenes.length ? `<h3 class="section">Scener fra Hue og Plejd</h3><div class="chips">${data.scenes.map(sceneChip).join("")}</div>` : ""}
     ${rooms.length ? `<h3 class="section">Rom</h3>` : ""}
@@ -257,30 +257,42 @@ async function sayCommand(text) {
 // ---------- Egne scener ----------
 
 function openSceneEditor(scene) {
+  // Redigering endrer ingenting på lysene. Bare «Prøv nå» og selve scenen gjør det.
   const lights = new Map();
-  if (scene) {
-    for (const l of scene.lights) lights.set(l.id, { on: l.on, brightness: l.brightness });
-  } else {
-    // Ny scene: start med lysene slik de står nå.
-    for (const r of data?.rooms ?? []) for (const l of r.lights) {
-      if (l.on !== null) lights.set(l.id, { on: !!l.on, brightness: l.on && l.dimmable ? l.brightness ?? 100 : undefined });
-    }
-  }
+  if (scene) for (const l of scene.lights) lights.set(l.id, { on: l.on, brightness: l.brightness });
   draft = { id: scene?.id, name: scene?.name ?? "", lights };
   view = "scene";
   render();
   window.scrollTo(0, 0);
 }
 
+// Nivået et lys har i scenen: 0 betyr av.
+const levelOf = (d) => (d.on ? d.brightness ?? 100 : 0);
+function setLevel(id, level) {
+  const l = findLight(id);
+  const d = draft.lights.get(id);
+  if (!d) return;
+  d.on = level > 0;
+  d.brightness = d.on && l?.dimmable ? level : undefined;
+}
+// Når et lys krysses av, foreslås nivået det har nå (eller 100 % hvis det er av).
+const suggested = (l) => ({ on: true, brightness: l.dimmable ? (l.on && l.brightness) || 100 : undefined });
+
 function renderSceneEditor() {
   const rooms = data?.rooms ?? [];
+  const included = rooms.flatMap((r) => r.lights).filter((l) => draft.lights.has(l.id));
+  const dimmables = included.filter((l) => l.dimmable);
+  const avg = dimmables.length ? Math.round(dimmables.reduce((s, l) => s + levelOf(draft.lights.get(l.id)), 0) / dimmables.length) : 0;
   const row = (l) => {
     const d = draft.lights.get(l.id);
+    const lvl = d ? levelOf(d) : 0;
     return `
-      <div class="light scene-light ${d?.on ? "on" : ""} ${d ? "" : "excluded"}">
+      <div class="light scene-light ${d ? "" : "excluded"}">
         <label class="name inc"><input type="checkbox" data-inc="${esc(l.id)}" ${d ? "checked" : ""}><span class="t">${esc(l.name)}</span><span class="badge">${l.source === "hue" ? "Hue" : "Plejd"}</span></label>
-        ${d ? `<label class="switch" aria-label="${esc(l.name)} på"><input type="checkbox" data-son="${esc(l.id)}" ${d.on ? "checked" : ""}><span class="track"></span></label>` : `<span class="muted-small">ikke med</span>`}
-        ${d && d.on && l.dimmable ? `<input type="range" min="1" max="100" value="${d.brightness ?? 100}" data-sdim="${esc(l.id)}" aria-label="Lysstyrke ${esc(l.name)}">` : ""}
+        ${!d ? `<span class="muted-small">ikke med</span>`
+          : l.dimmable ? `<span class="lvl" data-lvl="${esc(l.id)}">${lvl ? lvl + " %" : "Av"}</span>`
+          : `<button class="toggle ${d.on ? "is-on" : ""}" data-tog="${esc(l.id)}">${d.on ? "På" : "Av"}</button>`}
+        ${d && l.dimmable ? `<input type="range" min="0" max="100" step="1" value="${lvl}" data-sdim="${esc(l.id)}" aria-label="Nivå ${esc(l.name)}">` : ""}
       </div>`;
   };
   app.innerHTML = `
@@ -293,18 +305,27 @@ function renderSceneEditor() {
     <div class="card">
       <label for="sn">Navn på scenen</label>
       <input id="sn" type="text" maxlength="60" value="${esc(draft.name)}" placeholder="F.eks. Kino eller Middag" autocomplete="off">
-      <p class="hint" style="margin-top:10px">Kryss av lysene som skal være med. Lys uten kryss blir ikke rørt når scenen aktiveres. Navnet er det du sier til Siri.</p>
-      <div class="row-btns">
-        <button class="secondary" id="test">Prøv nå</button>
-        <button class="secondary" id="from-now">Hent fra lysene nå</button>
-      </div>
+      <p class="hint" style="margin-top:10px">Kryss av lysene som skal være med, og still nivået. Lysene endres ikke mens du redigerer. Trykk «Prøv nå» for å se scenen. Navnet er det du sier til Siri.</p>
     </div>
-    ${rooms.map((r) => r.lights.length ? `
+    <div class="card global ${dimmables.length ? "" : "disabled"}">
+      <div class="room-head"><h2>Alle valgte lys</h2><span class="lvl" id="glvl">${dimmables.length ? avg + " %" : ""}</span></div>
+      ${dimmables.length
+        ? `<input type="range" min="0" max="100" step="1" value="${avg}" id="global" aria-label="Nivå for alle valgte lys">
+           <p class="hint">${included.length} lys valgt. Flytt for å sette samme nivå på alle.</p>`
+        : `<p class="hint">Velg lys under først.</p>`}
+    </div>
+    ${rooms.map((r, i) => r.lights.length ? `
       <section class="room">
-        <div class="room-head"><h2>${esc(r.name)}</h2></div>
+        <div class="room-head">
+          <h2>${esc(r.name)}</h2>
+          <label class="all"><input type="checkbox" data-room-inc="${i}" ${r.lights.every((l) => draft.lights.has(l.id)) ? "checked" : ""}>Alle</label>
+        </div>
         ${r.lights.map(row).join("")}
       </section>` : "").join("")}
-    <button class="primary wide" id="save">Lagre scene</button>
+    <div class="row-btns sticky">
+      <button class="secondary" id="test">Prøv nå</button>
+      <button class="primary grow" id="save">Lagre scene</button>
+    </div>
     ${draft.id ? `<button class="secondary wide danger" id="delete">Slett scenen</button>` : ""}
   `;
   const close = () => { view = "home"; draft = null; render(); };
@@ -313,41 +334,48 @@ function renderSceneEditor() {
   app.querySelectorAll("[data-inc]").forEach((el) => {
     el.onchange = () => {
       const l = findLight(el.dataset.inc);
-      if (el.checked) draft.lights.set(l.id, { on: true, brightness: l.dimmable ? l.brightness ?? 100 : undefined });
+      if (el.checked) draft.lights.set(l.id, suggested(l));
       else draft.lights.delete(l.id);
       render();
     };
   });
-  app.querySelectorAll("[data-son]").forEach((el) => {
+  app.querySelectorAll("[data-room-inc]").forEach((el) => {
     el.onchange = () => {
-      const d = draft.lights.get(el.dataset.son);
-      d.on = el.checked;
-      if (d.on && findLight(el.dataset.son)?.dimmable && !d.brightness) d.brightness = 100;
+      for (const l of rooms[Number(el.dataset.roomInc)].lights) {
+        if (el.checked && !draft.lights.has(l.id)) draft.lights.set(l.id, suggested(l));
+        if (!el.checked) draft.lights.delete(l.id);
+      }
       render();
     };
   });
+  const showLevel = (id) => {
+    const lv = levelOf(draft.lights.get(id));
+    const t = app.querySelector(`[data-lvl="${CSS.escape(id)}"]`);
+    if (t) t.textContent = lv ? lv + " %" : "Av";
+  };
   app.querySelectorAll("[data-sdim]").forEach((el) => {
-    el.oninput = () => { draft.lights.get(el.dataset.sdim).brightness = Number(el.value); };
+    el.oninput = () => { setLevel(el.dataset.sdim, Number(el.value)); showLevel(el.dataset.sdim); };
+  });
+  app.querySelectorAll("[data-tog]").forEach((el) => {
+    el.onclick = () => { const d = draft.lights.get(el.dataset.tog); d.on = !d.on; render(); };
+  });
+  document.getElementById("global")?.addEventListener("input", (e) => {
+    const v = Number(e.target.value);
+    document.getElementById("glvl").textContent = v + " %";
+    for (const l of dimmables) {
+      setLevel(l.id, v);
+      const s = app.querySelector(`[data-sdim="${CSS.escape(l.id)}"]`);
+      if (s) s.value = v;
+      showLevel(l.id);
+    }
   });
   const lightsList = () => [...draft.lights].map(([id, d]) => ({ id, on: d.on, brightness: d.on ? d.brightness : undefined }));
   document.getElementById("test").onclick = async () => {
+    if (!draft.lights.size) return toast("Velg minst ett lys først");
     try {
       await api("/lights", { method: "POST", body: { lights: lightsList() } });
-      toast("Lysene er satt slik scenen er nå");
+      toast("Lysene viser scenen nå");
     } catch (e) { toast(e.message); }
-  };
-  document.getElementById("from-now").onclick = async () => {
-    await refresh();
-    const keep = new Set(draft.lights.keys());
-    draft.lights = new Map();
-    for (const r of data?.rooms ?? []) for (const l of r.lights) {
-      if ((keep.size === 0 || keep.has(l.id)) && l.on !== null) {
-        draft.lights.set(l.id, { on: !!l.on, brightness: l.on && l.dimmable ? l.brightness ?? 100 : undefined });
-      }
-    }
-    view = "scene";
-    render();
-    toast("Hentet hvordan lysene står nå");
   };
   document.getElementById("save").onclick = async (e) => {
     e.target.disabled = true;

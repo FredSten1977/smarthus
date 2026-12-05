@@ -176,3 +176,14 @@ form.say button { margin-top: 0; }
 button.wide { width: 100%; }
 button.danger { color: var(--danger); }
 code { font-size: 13px; }
+
+.scene-light .lvl, .global .lvl { font-size: 14px; font-weight: 600; min-width: 44px; text-align: right; font-variant-numeric: tabular-nums; }
+.toggle { font: inherit; font-size: 14px; font-weight: 600; border-radius: 999px; padding: 6px 14px; border: 1px solid var(--line); background: var(--surface-2); color: var(--text); cursor: pointer; }
+.toggle.is-on { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+.global input[type=range] { width: 100%; accent-color: var(--accent); height: 32px; margin: 4px 0; }
+.global.disabled { opacity: 0.7; }
+.room-head label.all { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 14px; color: var(--muted); cursor: pointer; }
+.room-head label.all input { width: 18px; height: 18px; accent-color: var(--accent); margin: 0; }
+.row-btns.sticky { position: sticky; bottom: calc(env(safe-area-inset-bottom) + 8px); background: var(--bg); padding: 8px 0; flex-wrap: nowrap; }
+.row-btns.sticky button { margin-top: 0; }
+.grow { flex: 1; }
