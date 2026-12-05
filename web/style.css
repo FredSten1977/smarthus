@@ -150,3 +150,29 @@ code.copy {
   background: var(--text); color: var(--bg); padding: 10px 16px; border-radius: 12px; font-size: 14px;
   max-width: calc(100% - 32px); box-shadow: 0 6px 20px rgba(0,0,0,0.25);
 }
+
+/* Kommandofelt og egne scener */
+form.say { display: flex; gap: 8px; margin: 0 0 6px; }
+form.say input { flex: 1; min-width: 0; font: inherit; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); color: var(--text); }
+form.say button { margin-top: 0; }
+.section-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.section-row h3.section { margin-bottom: 10px; }
+.row-btns { display: flex; flex-wrap: wrap; gap: 8px; }
+.row-btns button.secondary { margin-top: 4px; }
+.link-btn {
+  display: inline-flex; align-items: center; gap: 4px; border: 0; background: none; color: var(--text);
+  font: inherit; font-size: 14px; font-weight: 600; padding: 8px 6px; cursor: pointer; margin-top: 12px;
+}
+.link-btn svg { width: 18px; height: 18px; }
+.chip.mine { background: var(--on-glow); border-color: var(--accent); }
+.chip.mine.editing { border-style: dashed; }
+.hint { color: var(--muted); font-size: 14px; margin: 4px 4px 0; }
+.card .hint { margin: 0; }
+.scene-light.excluded { opacity: 0.55; }
+.scene-light .inc { cursor: pointer; margin: 0; font-size: 16px; }
+.scene-light .inc input { width: 20px; height: 20px; accent-color: var(--accent); flex: none; margin: 0; }
+.scene-light .name::before { display: none; }
+.muted-small { color: var(--muted); font-size: 13px; }
+button.wide { width: 100%; }
+button.danger { color: var(--danger); }
+code { font-size: 13px; }

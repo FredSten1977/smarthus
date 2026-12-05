@@ -15,6 +15,8 @@ let data = null;
 let busy = false;
 let view = "home";
 let pollTimer = null;
+let editMode = false; // «Endre» trykket: scene-knappene åpner redigering
+let draft = null; // scenen som redigeres: { id?, name, lights: Map<id, {on, brightness}> }
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
@@ -45,6 +47,7 @@ async function api(path, { method = "GET", body } = {}) {
 const icons = {
   refresh: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 4v5h-5"/></svg>',
   gear: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>',
+  plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
   back: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M15 18l-6-6 6-6"/></svg>',
 };
 
@@ -116,6 +119,7 @@ function renderLogin() {
 
 function render() {
   if (view === "settings") return renderSettings();
+  if (view === "scene") return renderSceneEditor();
   const errors = [];
   if (data?.status?.plejd?.error) errors.push("Plejd: " + data.status.plejd.error);
   if (data?.status?.hue?.error) errors.push("Hue: " + data.status.hue.error);
@@ -131,13 +135,44 @@ function render() {
       </div>
     </header>
     ${errors.map((e) => `<div class="banner err">${esc(e)}</div>`).join("")}
-    ${data && data.scenes.length ? `<h3 class="section">Scener</h3><div class="chips">${data.scenes.map(sceneChip).join("")}</div>` : ""}
+    <form class="say" id="say">
+      <input id="say-text" type="text" enterkeyhint="go" autocomplete="off" placeholder="F.eks. «stue 30 prosent» eller «kino»" aria-label="Kommando">
+      <button class="primary" type="submit">Utfør</button>
+    </form>
+    ${data ? `
+      <div class="section-row">
+        <h3 class="section">Mine scener</h3>
+        <div class="row-btns">
+          ${data.customScenes?.length ? `<button class="link-btn" id="edit-scenes">${editMode ? "Ferdig" : "Endre"}</button>` : ""}
+          <button class="link-btn" id="new-scene">${icons.plus}Ny scene</button>
+        </div>
+      </div>
+      ${data.customScenes?.length
+        ? `<div class="chips">${data.customScenes.map((s) => `<button class="chip mine ${editMode ? "editing" : ""}" data-mine="${esc(s.id)}">${esc(s.name)}</button>`).join("")}</div>
+           ${editMode ? `<p class="hint">Trykk på en scene for å endre den.</p>` : ""}`
+        : `<p class="hint">Still inn lysene slik du vil ha dem, og trykk «Ny scene» for å lagre dem som en scene.</p>`}
+    ` : ""}
+    ${data && data.scenes.length ? `<h3 class="section">Scener fra Hue og Plejd</h3><div class="chips">${data.scenes.map(sceneChip).join("")}</div>` : ""}
     ${rooms.length ? `<h3 class="section">Rom</h3>` : ""}
     ${rooms.map(roomCard).join("")}
     ${data && !rooms.length ? `<div class="empty">Ingen lys funnet ennå. Koble til Plejd og Hue under innstillinger.</div>` : ""}
   `;
   document.getElementById("refresh").onclick = () => refresh(true);
   document.getElementById("settings").onclick = () => { view = "settings"; render(); };
+  document.getElementById("say").onsubmit = (e) => {
+    e.preventDefault();
+    const input = document.getElementById("say-text");
+    if (input.value.trim()) sayCommand(input.value.trim());
+  };
+  document.getElementById("new-scene")?.addEventListener("click", () => openSceneEditor(null));
+  document.getElementById("edit-scenes")?.addEventListener("click", () => { editMode = !editMode; render(); });
+  app.querySelectorAll("[data-mine]").forEach((el) => {
+    el.onclick = () => {
+      const s = data.customScenes.find((x) => x.id === el.dataset.mine);
+      if (editMode) return openSceneEditor(s);
+      activateScene(s.id, s.name);
+    };
+  });
   bindHome();
 }
 
@@ -190,13 +225,148 @@ function bindHome() {
     };
   });
   app.querySelectorAll("[data-scene]").forEach((el) => {
-    el.onclick = async () => {
-      try {
-        await api("/scene", { method: "POST", body: { id: el.dataset.scene } });
-        toast(`«${el.textContent}» er aktivert`);
-        setTimeout(() => refresh(), 1500);
-      } catch (e) { toast(e.message); }
+    el.onclick = () => activateScene(el.dataset.scene, el.textContent);
+  });
+}
+
+async function activateScene(id, name) {
+  try {
+    await api("/scene", { method: "POST", body: { id } });
+    toast(`«${name}» er aktivert`);
+    setTimeout(() => refresh(), 1500);
+  } catch (e) { toast(e.message); }
+}
+
+// Samme kommandoer som Siri-snarveien bruker. Mikrofonen på tastaturet fungerer også her.
+async function sayCommand(text) {
+  try {
+    const resp = await fetch(API + "/say", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-app-code": code },
+      body: JSON.stringify({ text }),
+    });
+    const reply = await resp.text();
+    if (!resp.ok) throw new Error((() => { try { return JSON.parse(reply).error; } catch { return reply; } })());
+    toast(reply);
+    const input = document.getElementById("say-text");
+    if (input) input.value = "";
+    setTimeout(() => refresh(), 1200);
+  } catch (e) { toast(e.message); }
+}
+
+// ---------- Egne scener ----------
+
+function openSceneEditor(scene) {
+  const lights = new Map();
+  if (scene) {
+    for (const l of scene.lights) lights.set(l.id, { on: l.on, brightness: l.brightness });
+  } else {
+    // Ny scene: start med lysene slik de står nå.
+    for (const r of data?.rooms ?? []) for (const l of r.lights) {
+      if (l.on !== null) lights.set(l.id, { on: !!l.on, brightness: l.on && l.dimmable ? l.brightness ?? 100 : undefined });
+    }
+  }
+  draft = { id: scene?.id, name: scene?.name ?? "", lights };
+  view = "scene";
+  render();
+  window.scrollTo(0, 0);
+}
+
+function renderSceneEditor() {
+  const rooms = data?.rooms ?? [];
+  const row = (l) => {
+    const d = draft.lights.get(l.id);
+    return `
+      <div class="light scene-light ${d?.on ? "on" : ""} ${d ? "" : "excluded"}">
+        <label class="name inc"><input type="checkbox" data-inc="${esc(l.id)}" ${d ? "checked" : ""}><span class="t">${esc(l.name)}</span><span class="badge">${l.source === "hue" ? "Hue" : "Plejd"}</span></label>
+        ${d ? `<label class="switch" aria-label="${esc(l.name)} på"><input type="checkbox" data-son="${esc(l.id)}" ${d.on ? "checked" : ""}><span class="track"></span></label>` : `<span class="muted-small">ikke med</span>`}
+        ${d && d.on && l.dimmable ? `<input type="range" min="1" max="100" value="${d.brightness ?? 100}" data-sdim="${esc(l.id)}" aria-label="Lysstyrke ${esc(l.name)}">` : ""}
+      </div>`;
+  };
+  app.innerHTML = `
+    <header class="top">
+      <div style="display:flex;align-items:center;gap:10px">
+        <button class="icon-btn" id="back" aria-label="Tilbake">${icons.back}</button>
+        <h1>${draft.id ? "Endre scene" : "Ny scene"}</h1>
+      </div>
+    </header>
+    <div class="card">
+      <label for="sn">Navn på scenen</label>
+      <input id="sn" type="text" maxlength="60" value="${esc(draft.name)}" placeholder="F.eks. Kino eller Middag" autocomplete="off">
+      <p class="hint" style="margin-top:10px">Kryss av lysene som skal være med. Lys uten kryss blir ikke rørt når scenen aktiveres. Navnet er det du sier til Siri.</p>
+      <div class="row-btns">
+        <button class="secondary" id="test">Prøv nå</button>
+        <button class="secondary" id="from-now">Hent fra lysene nå</button>
+      </div>
+    </div>
+    ${rooms.map((r) => r.lights.length ? `
+      <section class="room">
+        <div class="room-head"><h2>${esc(r.name)}</h2></div>
+        ${r.lights.map(row).join("")}
+      </section>` : "").join("")}
+    <button class="primary wide" id="save">Lagre scene</button>
+    ${draft.id ? `<button class="secondary wide danger" id="delete">Slett scenen</button>` : ""}
+  `;
+  const close = () => { view = "home"; draft = null; render(); };
+  document.getElementById("back").onclick = close;
+  document.getElementById("sn").oninput = (e) => { draft.name = e.target.value; };
+  app.querySelectorAll("[data-inc]").forEach((el) => {
+    el.onchange = () => {
+      const l = findLight(el.dataset.inc);
+      if (el.checked) draft.lights.set(l.id, { on: true, brightness: l.dimmable ? l.brightness ?? 100 : undefined });
+      else draft.lights.delete(l.id);
+      render();
     };
+  });
+  app.querySelectorAll("[data-son]").forEach((el) => {
+    el.onchange = () => {
+      const d = draft.lights.get(el.dataset.son);
+      d.on = el.checked;
+      if (d.on && findLight(el.dataset.son)?.dimmable && !d.brightness) d.brightness = 100;
+      render();
+    };
+  });
+  app.querySelectorAll("[data-sdim]").forEach((el) => {
+    el.oninput = () => { draft.lights.get(el.dataset.sdim).brightness = Number(el.value); };
+  });
+  const lightsList = () => [...draft.lights].map(([id, d]) => ({ id, on: d.on, brightness: d.on ? d.brightness : undefined }));
+  document.getElementById("test").onclick = async () => {
+    try {
+      await api("/lights", { method: "POST", body: { lights: lightsList() } });
+      toast("Lysene er satt slik scenen er nå");
+    } catch (e) { toast(e.message); }
+  };
+  document.getElementById("from-now").onclick = async () => {
+    await refresh();
+    const keep = new Set(draft.lights.keys());
+    draft.lights = new Map();
+    for (const r of data?.rooms ?? []) for (const l of r.lights) {
+      if ((keep.size === 0 || keep.has(l.id)) && l.on !== null) {
+        draft.lights.set(l.id, { on: !!l.on, brightness: l.on && l.dimmable ? l.brightness ?? 100 : undefined });
+      }
+    }
+    view = "scene";
+    render();
+    toast("Hentet hvordan lysene står nå");
+  };
+  document.getElementById("save").onclick = async (e) => {
+    e.target.disabled = true;
+    try {
+      const r = await api("/scenes/save", { method: "POST", body: { id: draft.id, name: draft.name, lights: lightsList() } });
+      toast(`Scenen «${r.scene.name}» er lagret`);
+      close();
+      refresh();
+    } catch (err) { toast(err.message); e.target.disabled = false; }
+  };
+  document.getElementById("delete")?.addEventListener("click", async () => {
+    if (!confirm(`Slette scenen «${draft.name}»?`)) return;
+    try {
+      await api("/scenes/delete", { method: "POST", body: { id: draft.id } });
+      toast("Scenen er slettet");
+      editMode = false;
+      close();
+      refresh();
+    } catch (err) { toast(err.message); }
   });
 }
 
@@ -279,6 +449,22 @@ async function renderSettings() {
         </form>
         ${st?.hueApp ? `<p style="margin-top:14px">Nøklene er lagret. Trykk under og logg inn med Hue-kontoen din.</p><button class="primary" id="hue-go">Koble til Hue</button>` : ""}
       `}
+    </div>
+
+    <div class="card">
+      <h2>Styr med Siri</h2>
+      <p>Lag en snarvei på iPhone, så kan du si «Hei Siri, Smarthus» og så for eksempel «kino», «stue 30 prosent», «soverom mørkere», «slå av alt» eller «lagre scene middag».</p>
+      <ol>
+        <li>Åpne appen <b>Snarveier</b>, trykk <b>+</b> og gi snarveien navnet <b>Smarthus</b>.</li>
+        <li>Legg til handlingen <b>Diktér tekst</b> (språk: norsk bokmål).</li>
+        <li>Legg til <b>Hent innholdet i URL</b>. Lim inn adressen under. Trykk pilen og velg metode <b>POST</b>.
+          <code class="copy">${esc(API + "/say")}</code></li>
+        <li>Under <b>Overskrifter</b>: legg til nøkkelen <code>x-app-code</code> med appkoden din som verdi.</li>
+        <li>Under <b>Forespørselsinnhold</b>: velg <b>JSON</b>, legg til tekstfeltet <code>text</code> og velg <b>Diktert tekst</b> som verdi.</li>
+        <li>Legg til <b>Les opp tekst</b> til slutt, med <b>Innhold i URL</b>. Da svarer Siri deg.</li>
+      </ol>
+      <p>Vil du ha en egen snarvei for én scene, f.eks. «Hei Siri, kinokveld», lag en kopi og bytt ut «Diktér tekst» med en fast <b>Tekst</b>-handling der det står «kino».</p>
+      <p>Hjemme i appen kan du også bruke mikrofonen på tastaturet i kommandofeltet øverst.</p>
     </div>
 
     <div class="card">
