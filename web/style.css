@@ -191,3 +191,6 @@ code { font-size: 13px; }
 .chip.mine.active { background: var(--accent); color: var(--accent-text); }
 section.active-scene { border-color: var(--accent); margin-top: 12px; }
 section.active-scene button.wide { margin-top: 10px; }
+
+.user-row { display: flex; align-items: center; justify-content: space-between; padding: 10px 0; border-top: 1px solid var(--line); }
+.link-btn.danger { color: var(--danger); }

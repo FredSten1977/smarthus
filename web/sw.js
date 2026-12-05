@@ -1,6 +1,6 @@
 // Enkel service worker: gjør at appen kan legges på hjemskjermen og åpnes raskt.
 // Selve lysdataene hentes alltid fra nettet.
-const CACHE = "smarthus-v5";
+const CACHE = "smarthus-v6";
 const FILES = ["./", "index.html", "style.css", "app.js", "config.js", "icon.svg", "manifest.webmanifest"];
 self.addEventListener("install", (e) => e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting())));
 self.addEventListener("activate", (e) => e.waitUntil(

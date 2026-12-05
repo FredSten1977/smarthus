@@ -88,37 +88,118 @@ async function pbkdf2(code: string, salt: Uint8Array<ArrayBuffer>, iterations = 
   return toB64(new Uint8Array(bits));
 }
 
-export async function setAppCode(code: string): Promise<void> {
+// Hovedbrukeren (den første koden) ligger i «app_code». Andre brukere ligger i «app_users».
+// Hver bruker har sin egen kode og sine egne scener. Lys og tilkoblinger deles.
+
+export interface User { id: string; name: string; main: boolean }
+interface StoredCode { salt: string; hash: string; iterations?: number; name?: string }
+interface StoredUser extends StoredCode { id: string; name: string }
+
+async function makeCode(code: string) {
   const salt = crypto.getRandomValues(new Uint8Array(16));
-  await setKv("app_code", { salt: toB64(salt), hash: await pbkdf2(code, salt), iterations: ITERATIONS });
+  return { salt: toB64(salt), hash: await pbkdf2(code, salt), iterations: ITERATIONS };
+}
+
+export async function setAppCode(code: string): Promise<void> {
+  await setKv("app_code", await makeCode(code));
 }
 
 export async function hasAppCode(): Promise<boolean> {
   return (await getKv("app_code")) !== null;
 }
 
-const verified = new Map<string, number>();
+export async function listUsers(): Promise<User[]> {
+  const main = await getKv<StoredCode>("app_code");
+  const others = (await getKv<StoredUser[]>("app_users")) ?? [];
+  return [
+    ...(main ? [{ id: "main", name: main.name ?? "Hovedbruker", main: true }] : []),
+    ...others.map((u) => ({ id: u.id, name: u.name, main: false })),
+  ];
+}
 
-/** Sjekker appkoden. Etter 10 feil på rad sperres det i 15 minutter. */
-export async function checkAppCode(code: string | null): Promise<"ok" | "wrong" | "locked"> {
-  const stored = await getKv<{ salt: string; hash: string; iterations?: number }>("app_code");
-  if (!stored || !code) return "wrong";
-  // Riktig kode huskes i minnet en stund, så vi slipper å regne på nytt for hver forespørsel.
-  const memoKey = stored.hash + ":" + code;
-  if ((verified.get(memoKey) ?? 0) > Date.now()) return "ok";
-  const lock = (await getKv<{ fails: number; until: number }>("app_code_lock")) ?? { fails: 0, until: 0 };
-  if (lock.until > Date.now()) return "locked";
-  if (lock.until) lock.fails = 0; // sperren er over, start telling på nytt
+export async function addUser(name: string, code: string): Promise<User> {
+  const others = (await getKv<StoredUser[]>("app_users")) ?? [];
+  const user = { id: crypto.randomUUID().slice(0, 8), name, ...(await makeCode(code)) };
+  await setKv("app_users", [...others, user]);
+  return { id: user.id, name, main: false };
+}
+
+export async function removeUser(id: string): Promise<void> {
+  const others = (await getKv<StoredUser[]>("app_users")) ?? [];
+  await setKv("app_users", others.filter((u) => u.id !== id));
+}
+
+export async function renameMain(name: string): Promise<void> {
+  const main = await getKv<StoredCode>("app_code");
+  if (main) await setKv("app_code", { ...main, name });
+}
+
+async function codeMatches(code: string, stored: StoredCode): Promise<boolean> {
   const hash = await pbkdf2(code, fromB64(stored.salt), stored.iterations ?? ITERATIONS);
   let diff = hash.length ^ stored.hash.length;
   for (let i = 0; i < Math.min(hash.length, stored.hash.length); i++) diff |= hash.charCodeAt(i) ^ stored.hash.charCodeAt(i);
-  if (diff === 0) {
-    if (lock.fails) await setKv("app_code_lock", { fails: 0, until: 0 });
-    verified.clear();
-    verified.set(memoKey, Date.now() + 10 * 60_000);
-    return "ok";
+  return diff === 0;
+}
+
+const verified = new Map<string, { until: number; userId: string }>();
+
+export type CodeCheck = { result: "ok"; userId: string } | { result: "wrong" | "locked" };
+
+/**
+ * Sjekker en appkode og finner hvilken bruker den hører til. Med userId sjekkes bare den brukeren.
+ * Etter 10 feil på rad sperres det i 15 minutter.
+ */
+export async function checkAppCode(code: string | null, userId?: string | null): Promise<CodeCheck> {
+  const main = await getKv<StoredCode>("app_code");
+  if (!main || !code) return { result: "wrong" };
+  const others = (await getKv<StoredUser[]>("app_users")) ?? [];
+  let candidates: { id: string; stored: StoredCode }[] = [{ id: "main", stored: main }, ...others.map((u) => ({ id: u.id, stored: u }))];
+  if (userId) candidates = candidates.filter((c) => c.id === userId);
+  // Riktig kode huskes i minnet en stund, så vi slipper å regne på nytt for hver forespørsel.
+  const memoKey = (userId ?? "") + ":" + code;
+  const memo = verified.get(memoKey);
+  if (memo && memo.until > Date.now() && candidates.some((c) => c.id === memo.userId)) return { result: "ok", userId: memo.userId };
+  const lock = (await getKv<{ fails: number; until: number }>("app_code_lock")) ?? { fails: 0, until: 0 };
+  if (lock.until > Date.now()) return { result: "locked" };
+  if (lock.until) lock.fails = 0; // sperren er over, start telling på nytt
+  for (const c of candidates) {
+    if (await codeMatches(code, c.stored)) {
+      if (lock.fails) await setKv("app_code_lock", { fails: 0, until: 0 });
+      if (verified.size > 50) verified.clear();
+      verified.set(memoKey, { until: Date.now() + 10 * 60_000, userId: c.id });
+      return { result: "ok", userId: c.id };
+    }
   }
   const fails = lock.fails + 1;
   await setKv("app_code_lock", { fails, until: fails >= 10 ? Date.now() + 15 * 60_000 : 0 });
-  return "wrong";
+  return { result: "wrong" };
 }
+
+// ---------- Innlogging som huskes på enheten ----------
+// Etter riktig kode får enheten en tilfeldig nøkkel (i en informasjonskapsel og i appens lager),
+// så koden bare trengs én gang per telefon. Nøkkelen kan trekkes tilbake ved å logge ut.
+
+const SESSION_DAYS = 400;
+
+export async function createSession(userId: string): Promise<string> {
+  const token = toB64(crypto.getRandomValues(new Uint8Array(32))).replace(/[+/=]/g, (c) => ({ "+": "-", "/": "_", "=": "" }[c]!));
+  await kv.put("session:" + token, JSON.stringify({ userId, created: Date.now() }), { expirationTtl: SESSION_DAYS * 86400 });
+  return token;
+}
+
+export async function sessionUser(token: string | null): Promise<string | null> {
+  if (!token || token.length < 20) return null;
+  const s = await getKv<{ userId: string }>("session:" + token);
+  if (!s) return null;
+  if (s.userId !== "main") {
+    const others = (await getKv<StoredUser[]>("app_users")) ?? [];
+    if (!others.some((u) => u.id === s.userId)) return null; // brukeren er fjernet
+  }
+  return s.userId;
+}
+
+export async function deleteSession(token: string | null): Promise<void> {
+  if (token) await kv.delete("session:" + token);
+}
+
+export const SESSION_MAX_AGE = SESSION_DAYS * 86400;
