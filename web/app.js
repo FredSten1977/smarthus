@@ -10,7 +10,10 @@ const store = {
   del(k) { try { localStorage.removeItem(k); } catch { /* privat modus */ } },
 };
 
-let code = store.get("smarthus_code");
+// Innloggingen huskes på enheten med en nøkkel fra tjenesten (og en informasjonskapsel som reserve),
+// så appkoden bare trengs én gang per telefon.
+let token = store.get("smarthus_token");
+let me = null; // { id, name, main }
 let data = null;
 let busy = false;
 let view = "home";
@@ -28,17 +31,34 @@ function toast(msg) {
   toast.t = setTimeout(() => (toastEl.hidden = true), 3500);
 }
 
-async function api(path, { method = "GET", body } = {}) {
+function forget() {
+  token = null;
+  me = null;
+  store.del("smarthus_token");
+  store.del("smarthus_code");
+}
+
+/** Logger inn med en appkode og husker innloggingen på enheten. */
+async function login(code) {
+  const r = await api("/login", { method: "POST", loginCode: code });
+  token = r.token;
+  me = r.user;
+  store.set("smarthus_token", token);
+  store.del("smarthus_code");
+  navigator.storage?.persist?.().catch(() => {});
+}
+
+async function api(path, { method = "GET", body, loginCode } = {}) {
   const resp = await fetch(API + path, {
     method,
-    headers: { "Content-Type": "application/json", ...(code ? { "x-app-code": code } : {}) },
+    headers: { "Content-Type": "application/json", ...(token ? { "x-app-token": token } : {}), ...(loginCode ? { "x-app-code": loginCode } : {}) },
     body: body ? JSON.stringify(body) : undefined,
+    credentials: "same-origin",
   });
   const json = await resp.json().catch(() => ({}));
-  if (resp.status === 401 && path !== "/login") {
-    store.del("smarthus_code");
-    code = null;
-    start();
+  if (resp.status === 401 && path !== "/login" && path !== "/me") {
+    forget();
+    renderLogin();
     throw new Error("Logg inn på nytt");
   }
   if (!resp.ok) throw new Error(json.error || (json.errors || []).join(", ") || `Feil ${resp.status}`);
@@ -69,7 +89,13 @@ async function start() {
     return;
   }
   if (!status.appCodeSet) return renderSetup();
-  if (!code) return renderLogin();
+  if (!me) {
+    // Eldre versjoner lagret selve koden. Bytt den ut med en husket innlogging.
+    const oldCode = store.get("smarthus_code");
+    if (oldCode && !token) await login(oldCode).catch(() => store.del("smarthus_code"));
+    try { me = (await api("/me")).user; } catch { /* ikke innlogget */ }
+  }
+  if (!me) return renderLogin();
   view = status.plejd || status.hue ? "home" : "settings";
   render();
   if (view === "home") refresh();
@@ -90,8 +116,7 @@ function renderSetup() {
     if (c1 !== c2) return toast("Kodene er ikke like");
     try {
       await api("/setup", { method: "POST", body: { code: c1 } });
-      code = c1;
-      store.set("smarthus_code", c1);
+      await login(c1);
       start();
     } catch (err) { toast(err.message); }
   };
@@ -101,18 +126,16 @@ function renderLogin() {
   app.innerHTML = `
     <div class="center"><form class="card" id="f">
       <h2>Smarthus</h2>
-      <p>Skriv inn appkoden din.</p>
+      <p>Skriv inn appkoden din. Du trenger bare å gjøre det én gang på denne enheten.</p>
       <label for="c">Appkode</label><input id="c" type="password" autocomplete="current-password" required>
       <button class="primary" type="submit">Logg inn</button>
     </form></div>`;
   document.getElementById("f").onsubmit = async (e) => {
     e.preventDefault();
-    code = document.getElementById("c").value;
     try {
-      await api("/login", { method: "POST" });
-      store.set("smarthus_code", code);
+      await login(document.getElementById("c").value);
       start();
-    } catch (err) { code = null; toast(err.message); }
+    } catch (err) { toast(err.message); }
   };
 }
 
@@ -301,7 +324,7 @@ async function sayCommand(text) {
   try {
     const resp = await fetch(API + "/say", {
       method: "POST",
-      headers: { "Content-Type": "application/json", "x-app-code": code },
+      headers: { "Content-Type": "application/json", ...(token ? { "x-app-token": token } : {}) },
       body: JSON.stringify({ text }),
     });
     const reply = await resp.text();
@@ -493,8 +516,9 @@ async function refresh(force = false) {
 // ---------- Innstillinger ----------
 
 async function renderSettings() {
-  let st = null;
-  try { st = await api("/status"); } catch (e) { toast(e.message); }
+  let st = null, meInfo = null;
+  try { [st, meInfo] = await Promise.all([api("/status"), api("/me")]); } catch (e) { toast(e.message); }
+  const isMain = !!meInfo?.user?.main;
   const s = data?.status ?? {};
   const line = (name, connected, err) =>
     `<div class="status-line"><span class="dot ${err ? "err" : connected ? "ok" : ""}"></span>${name}: ${err ? esc(err) : connected ? "tilkoblet" : "ikke tilkoblet"}</div>`;
@@ -517,7 +541,7 @@ async function renderSettings() {
       ${st?.plejd ? `<button class="secondary" type="button" id="plejd-off">Koble fra</button>` : ""}
     </form>
 
-    <div class="card">
+    <div class="card" id="huecard">
       <h2>Philips Hue</h2>
       ${line("Status", st?.hue, s.hue?.error)}
       ${st?.hue ? `
@@ -554,17 +578,71 @@ async function renderSettings() {
       <p>Hjemme i appen kan du også bruke mikrofonen på tastaturet i kommandofeltet øverst.</p>
     </div>
 
+    ${isMain ? `
+    <div class="card" id="users">
+      <h2>Brukere</h2>
+      <p>Hver bruker har sin egen appkode og sine egne scener. Lysene og tilkoblingene til Plejd og Hue er felles.</p>
+      ${(meInfo.users ?? []).map((u) => `
+        <div class="user-row">
+          <span>${esc(u.name)}${u.main ? ` <span class="badge">deg</span>` : ""}</span>
+          ${u.main ? `<button class="link-btn" data-rename-main style="margin-top:0">Endre navn</button>` : `<button class="link-btn danger" data-remove-user="${esc(u.id)}" data-name="${esc(u.name)}" style="margin-top:0">Fjern</button>`}
+        </div>`).join("")}
+      <form id="adduser">
+        <h3 class="section" style="margin:16px 0 0">Legg til bruker</h3>
+        <label for="un">Navn</label><input id="un" type="text" autocomplete="off" required maxlength="40">
+        <label for="uc1">Appkode for brukeren</label><input id="uc1" type="password" autocomplete="new-password" inputmode="numeric" required minlength="6">
+        <label for="uc2">Gjenta appkoden</label><input id="uc2" type="password" autocomplete="new-password" inputmode="numeric" required minlength="6">
+        <button class="primary" type="submit">Legg til</button>
+      </form>
+    </div>` : ""}
+
     <div class="card">
       <h2>Denne enheten</h2>
+      ${meInfo?.user ? `<p>Logget inn som <b>${esc(meInfo.user.name)}</b>. Innloggingen huskes, så du slipper å skrive koden igjen.</p>` : ""}
       <p>Legg appen på hjemskjermen: i Safari trykker du Del og så «Legg til på Hjem-skjerm». I Chrome velger du menyen og «Legg til på startskjermen».</p>
       <button class="secondary" id="logout">Logg ut av appen</button>
     </div>
   `;
 
   document.getElementById("back").onclick = () => { view = "home"; render(); refresh(); };
-  document.getElementById("logout").onclick = () => { store.del("smarthus_code"); code = null; start(); };
+  document.getElementById("logout").onclick = async () => {
+    await api("/logout", { method: "POST" }).catch(() => {});
+    forget();
+    data = null;
+    start();
+  };
+  if (!isMain) {
+    // Andre brukere ser bare status for tilkoblingene.
+    document.getElementById("plejd").outerHTML = `<div class="card"><h2>Plejd og Hue</h2>${line("Plejd", st?.plejd, s.plejd?.error)}${line("Hue", st?.hue, s.hue?.error)}<p>Tilkoblingene styres av hovedbrukeren.</p></div>`;
+    document.getElementById("huecard").remove();
+  }
+  document.getElementById("adduser")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const c1 = document.getElementById("uc1").value, c2 = document.getElementById("uc2").value;
+    if (c1 !== c2) return toast("Kodene er ikke like");
+    try {
+      const r = await api("/users/add", { method: "POST", body: { name: document.getElementById("un").value, code: c1 } });
+      toast(`${r.user.name} er lagt til. Logg inn med den nye koden på telefonen deres.`);
+      renderSettings();
+    } catch (err) { toast(err.message); }
+  });
+  app.querySelectorAll("[data-remove-user]").forEach((el) => {
+    el.onclick = async () => {
+      if (!confirm(`Fjerne ${el.dataset.name}? Scenene til ${el.dataset.name} slettes også.`)) return;
+      try {
+        await api("/users/remove", { method: "POST", body: { id: el.dataset.removeUser } });
+        toast(`${el.dataset.name} er fjernet`);
+        renderSettings();
+      } catch (err) { toast(err.message); }
+    };
+  });
+  app.querySelector("[data-rename-main]")?.addEventListener("click", async () => {
+    const name = prompt("Hva heter du?", meInfo.user.name);
+    if (!name) return;
+    try { await api("/users/rename-main", { method: "POST", body: { name } }); renderSettings(); } catch (err) { toast(err.message); }
+  });
 
-  document.getElementById("plejd").onsubmit = async (e) => {
+  if (isMain) document.getElementById("plejd").onsubmit = async (e) => {
     e.preventDefault();
     const btn = e.target.querySelector("button[type=submit]");
     btn.disabled = true;
@@ -611,11 +689,11 @@ function handleHueReturn() {
 function schedulePoll() {
   clearInterval(pollTimer);
   pollTimer = setInterval(() => {
-    if (document.visibilityState === "visible" && view === "home" && code) refresh();
+    if (document.visibilityState === "visible" && view === "home" && me) refresh();
   }, 30_000);
 }
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible" && view === "home" && code && data) refresh();
+  if (document.visibilityState === "visible" && view === "home" && me && data) refresh();
 });
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});

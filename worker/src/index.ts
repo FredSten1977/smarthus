@@ -9,7 +9,7 @@ import * as voice from "./voice.ts";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "content-type, x-app-code",
+  "Access-Control-Allow-Headers": "content-type, x-app-code, x-app-user, x-app-token",
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
 };
 
@@ -117,7 +117,8 @@ async function hueClient(): Promise<hue.HueClient> {
 }
 
 // ---------- Egne scener ----------
-// Lagres i KV under «custom_scenes». En scene er en liste med lys og hvordan de skal stå.
+// Lagres i KV per bruker: «custom_scenes» for hovedbrukeren og «custom_scenes:<id>» for andre.
+// En scene er en liste med lys og hvordan de skal stå.
 
 interface CustomScene {
   id: string; // «egen:<uuid>»
@@ -125,9 +126,10 @@ interface CustomScene {
   lights: LightCommand[];
 }
 
-const getCustomScenes = async () => (await store.getKv<CustomScene[]>("custom_scenes")) ?? [];
+const scenesKey = (userId: string) => (userId === "main" ? "custom_scenes" : `custom_scenes:${userId}`);
+const getCustomScenes = async (userId: string) => (await store.getKv<CustomScene[]>(scenesKey(userId))) ?? [];
 
-async function saveCustomScene(input: { id?: string; name: string; lights: LightCommand[] }): Promise<CustomScene> {
+async function saveCustomScene(userId: string, input: { id?: string; name: string; lights: LightCommand[] }): Promise<CustomScene> {
   const name = input.name.trim().slice(0, 60);
   if (!name) throw new InputError("Gi scenen et navn");
   const lights = input.lights
@@ -138,7 +140,7 @@ async function saveCustomScene(input: { id?: string; name: string; lights: Light
       ...(l.on !== false && typeof l.brightness === "number" ? { brightness: Math.max(1, Math.min(100, Math.round(l.brightness))) } : {}),
     }));
   if (!lights.length) throw new InputError("Velg minst ett lys i scenen");
-  const scenes = await getCustomScenes();
+  const scenes = await getCustomScenes(userId);
   const key = name.toLocaleLowerCase("nb");
   const existing = scenes.find((s) => (input.id ? s.id === input.id : s.name.toLocaleLowerCase("nb") === key));
   if (scenes.some((s) => s !== existing && s.name.toLocaleLowerCase("nb") === key)) {
@@ -147,7 +149,7 @@ async function saveCustomScene(input: { id?: string; name: string; lights: Light
   const scene = { id: existing?.id ?? `egen:${crypto.randomUUID()}`, name, lights };
   const next = existing ? scenes.map((s) => (s === existing ? scene : s)) : [...scenes, scene];
   next.sort((a, b) => a.name.localeCompare(b.name, "nb"));
-  await store.setKv("custom_scenes", next);
+  await store.setKv(scenesKey(userId), next);
   return scene;
 }
 
@@ -170,7 +172,7 @@ interface Room {
   scenes: { id: string; name: string; source: "plejd" | "hue" }[];
 }
 
-async function overview() {
+async function overview(userId: string) {
   const rooms = new Map<string, Room>();
   const room = (name: string | null) => {
     const label = (name ?? "").trim() || "Uten rom";
@@ -233,7 +235,7 @@ async function overview() {
     r.lights.sort((a, b) => a.name.localeCompare(b.name, "nb"));
     r.scenes.sort((a, b) => a.name.localeCompare(b.name, "nb"));
   }
-  return { rooms: sorted, scenes: globalScenes, customScenes: await getCustomScenes(), status };
+  return { rooms: sorted, scenes: globalScenes, customScenes: await getCustomScenes(userId), status };
 }
 
 // ---------- Kommandoer ----------
@@ -266,9 +268,9 @@ async function setLights(cmds: LightCommand[]) {
   return errors;
 }
 
-async function recallScene(id: string) {
+async function recallScene(userId: string, id: string) {
   if (id.startsWith("egen:")) {
-    const scene = (await getCustomScenes()).find((s) => s.id === id);
+    const scene = (await getCustomScenes(userId)).find((s) => s.id === id);
     if (!scene) throw new InputError("Fant ikke scenen");
     const errors = await setLights(scene.lights);
     if (errors.length) throw new Error(errors.join(", "));
@@ -282,17 +284,17 @@ async function recallScene(id: string) {
 }
 
 /** Tolker en talekommando og utfører den. Returnerer et svar Siri kan lese opp. */
-async function say(text: string): Promise<string> {
-  const o = await overview();
+async function say(userId: string, text: string): Promise<string> {
+  const o = await overview(userId);
   const scenes = [...o.customScenes, ...o.scenes, ...o.rooms.flatMap((r) => r.scenes)];
   const intent = voice.parse(text, o.rooms, scenes);
   if (intent.kind === "scene") {
-    await recallScene(intent.scene.id);
+    await recallScene(userId, intent.scene.id);
   } else if (intent.kind === "save") {
     // Lagrer alle lys slik de står nå. Lys med ukjent status tas ikke med.
     const lights = o.rooms.flatMap((r) => r.lights).filter((l) => l.on !== null)
       .map((l) => ({ id: l.id, on: !!l.on, brightness: l.on && l.dimmable ? l.brightness ?? 100 : undefined }));
-    const scene = await saveCustomScene({ name: intent.name, lights });
+    const scene = await saveCustomScene(userId, { name: intent.name, lights });
     return voice.replyFor(intent, scene.lights.length);
   } else if (intent.kind === "set") {
     const errors = await setLights(voice.commandsFor(intent));
@@ -302,6 +304,14 @@ async function say(text: string): Promise<string> {
 }
 
 // ---------- Ruter ----------
+
+const SESSION_COOKIE = "smarthus_session";
+const sessionCookie = (value: string, maxAge: number) =>
+  `${SESSION_COOKIE}=${value}; Path=/api; Max-Age=${maxAge}; HttpOnly; Secure; SameSite=Strict`;
+function cookieValue(req: Request, name: string): string | null {
+  const m = (req.headers.get("cookie") ?? "").match(new RegExp(`(?:^|;\\s*)${name}=([^;]+)`));
+  return m ? m[1] : null;
+}
 
 async function handle(req: Request): Promise<Response> {
   if (req.method === "OPTIONS") return new Response(null, { headers: CORS });
@@ -345,19 +355,71 @@ async function handle(req: Request): Promise<Response> {
     }
   }
 
-  // Alt under krever appkoden
-  const check = await store.checkAppCode(req.headers.get("x-app-code"));
-  if (check === "locked") return json({ error: "For mange feil forsøk. Vent 15 minutter." }, 429);
-  if (check !== "ok") return json({ error: "Feil appkode" }, 401);
+  // Alt under krever innlogging: enten en husket innlogging (fra appen), eller appkoden (fra Siri).
+  const token = req.headers.get("x-app-token") || cookieValue(req, SESSION_COOKIE);
+  let userId = await store.sessionUser(token);
+  if (!userId) {
+    const code = req.headers.get("x-app-code");
+    if (!code && path !== "/login") return json({ error: "Logg inn på nytt" }, 401);
+    const check = await store.checkAppCode(code, req.headers.get("x-app-user"));
+    if (check.result === "locked") return json({ error: "For mange feil forsøk. Vent 15 minutter." }, 429);
+    if (check.result !== "ok") return json({ error: "Feil appkode" }, 401);
+    userId = check.userId;
+  }
+  const users = await store.listUsers();
+  const me = users.find((u) => u.id === userId) ?? { id: userId, name: "Bruker", main: false };
+  const mainOnly = () => (me.main ? null : json({ error: "Bare hovedbrukeren kan endre dette" }, 403));
 
   try {
-    if (path === "/login" && req.method === "POST") return json({ ok: true });
+    if (path === "/login" && req.method === "POST") {
+      // Gir enheten en innlogging som huskes, så koden bare trengs én gang.
+      const session = await store.createSession(userId);
+      return new Response(JSON.stringify({ ok: true, token: session, user: me }), {
+        headers: { ...CORS, "Content-Type": "application/json", "Set-Cookie": sessionCookie(session, store.SESSION_MAX_AGE) },
+      });
+    }
+
+    if (path === "/logout" && req.method === "POST") {
+      await store.deleteSession(token);
+      return new Response(JSON.stringify({ ok: true }), {
+        headers: { ...CORS, "Content-Type": "application/json", "Set-Cookie": sessionCookie("", 0) },
+      });
+    }
+
+    if (path === "/me" && req.method === "GET") return json({ user: me, users: me.main ? users : undefined });
+
+    if (path === "/users/add" && req.method === "POST") {
+      const deny = mainOnly(); if (deny) return deny;
+      const name = String(body.name ?? "").trim().slice(0, 40);
+      const code = String(body.code ?? "");
+      if (!name) return json({ error: "Skriv inn et navn" }, 400);
+      if (code.length < 6) return json({ error: "Koden må ha minst 6 tegn" }, 400);
+      if ((await store.checkAppCode(code)).result === "ok") return json({ error: "Velg en annen kode enn de som er i bruk" }, 400);
+      return json({ ok: true, user: await store.addUser(name, code) });
+    }
+
+    if (path === "/users/remove" && req.method === "POST") {
+      const deny = mainOnly(); if (deny) return deny;
+      const id = String(body.id ?? "");
+      if (id === "main") return json({ error: "Hovedbrukeren kan ikke fjernes" }, 400);
+      await store.removeUser(id);
+      await store.deleteKv(scenesKey(id));
+      return json({ ok: true });
+    }
+
+    if (path === "/users/rename-main" && req.method === "POST") {
+      const deny = mainOnly(); if (deny) return deny;
+      const name = String(body.name ?? "").trim().slice(0, 40);
+      if (!name) return json({ error: "Skriv inn et navn" }, 400);
+      await store.renameMain(name);
+      return json({ ok: true });
+    }
 
     if (path === "/state" && req.method === "GET") {
       if (url.searchParams.get("refresh") === "1" && (await store.getKv("plejd_creds"))) {
         await plejdSite(true).catch(() => {});
       }
-      return json(await overview());
+      return json(await overview(userId));
     }
 
     if (path === "/lights" && req.method === "POST") {
@@ -367,12 +429,12 @@ async function handle(req: Request): Promise<Response> {
     }
 
     if (path === "/scene" && req.method === "POST") {
-      await recallScene(String(body.id ?? ""));
+      await recallScene(userId, String(body.id ?? ""));
       return json({ ok: true });
     }
 
     if (path === "/scenes/save" && req.method === "POST") {
-      const scene = await saveCustomScene({
+      const scene = await saveCustomScene(userId, {
         id: typeof body.id === "string" ? body.id : undefined,
         name: String(body.name ?? ""),
         lights: Array.isArray(body.lights) ? body.lights : [],
@@ -381,19 +443,20 @@ async function handle(req: Request): Promise<Response> {
     }
 
     if (path === "/scenes/delete" && req.method === "POST") {
-      const scenes = await getCustomScenes();
-      await store.setKv("custom_scenes", scenes.filter((s) => s.id !== body.id));
+      const scenes = await getCustomScenes(userId);
+      await store.setKv(scenesKey(userId), scenes.filter((s) => s.id !== body.id));
       return json({ ok: true });
     }
 
     // Talekommando. Svarer med ren tekst, så Siri-snarveien kan lese svaret rett opp.
     if (path === "/say" && (req.method === "POST" || req.method === "GET")) {
       const text = String(body.text ?? url.searchParams.get("text") ?? "").slice(0, 300);
-      const reply = await say(text);
+      const reply = await say(userId, text);
       return new Response(reply, { headers: { ...CORS, "Content-Type": "text/plain; charset=utf-8" } });
     }
 
     if (path === "/plejd/connect" && req.method === "POST") {
+      { const deny = mainOnly(); if (deny) return deny; }
       const creds = { email: String(body.email ?? ""), password: String(body.password ?? "") };
       const token = await plejd.login(creds.email, creds.password);
       const site = await plejd.fetchSite(token);
@@ -409,11 +472,13 @@ async function handle(req: Request): Promise<Response> {
     }
 
     if (path === "/plejd/disconnect" && req.method === "POST") {
+      { const deny = mainOnly(); if (deny) return deny; }
       for (const k of ["plejd_creds", "plejd_session", "plejd_site"]) await store.deleteKv(k);
       return json({ ok: true });
     }
 
     if (path === "/hue/app" && req.method === "POST") {
+      { const deny = mainOnly(); if (deny) return deny; }
       const app = { clientId: String(body.clientId ?? "").trim(), clientSecret: String(body.clientSecret ?? "").trim() };
       if (!app.clientId || !app.clientSecret) return json({ error: "Fyll inn både Client ID og Client Secret" }, 400);
       await store.setSecret("hue_app", app);
@@ -422,6 +487,7 @@ async function handle(req: Request): Promise<Response> {
     }
 
     if (path === "/hue/start" && req.method === "POST") {
+      { const deny = mainOnly(); if (deny) return deny; }
       const app = await store.getSecret<hue.HueApp>("hue_app");
       if (!app) return json({ error: "Legg inn Hue Client ID og Secret først" }, 400);
       const returnTo = String(body.returnTo ?? "");
@@ -432,6 +498,7 @@ async function handle(req: Request): Promise<Response> {
     }
 
     if (path === "/hue/disconnect" && req.method === "POST") {
+      { const deny = mainOnly(); if (deny) return deny; }
       await store.deleteKv("hue_tokens");
       return json({ ok: true });
     }
