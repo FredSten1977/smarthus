@@ -51,3 +51,10 @@ test("lagre scene", () => {
 test("ikke forstått", () => {
   eq(p("hva er klokka").kind, "unknown");
 });
+
+test("lampe med flere pærer styres som én", () => {
+  const lamp = { name: "Taklampe", lights: [L("plejd:7", "Taklampe 1", true, 60), L("plejd:8", "Taklampe 2", true, 30)] };
+  const withLamp: VoiceRoom[] = [...rooms, { name: "Gang", lights: lamp.lights }];
+  const i = parse("taklampen 20 prosent", withLamp, scenes, [lamp]);
+  eq(i.kind === "set" && [i.label, i.brightness, i.lights.map((l) => l.id)], ["Taklampe", 20, ["plejd:7", "plejd:8"]]);
+});

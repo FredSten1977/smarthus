@@ -21,6 +21,9 @@ let pollTimer = null;
 let activeSceneId = store.get("smarthus_active_scene"); // sist valgte egne scene
 let editMode = false; // «Endre» trykket: scene-knappene åpner redigering
 let draft = null; // scenen som redigeres: { id?, name, lights: Map<id, {on, brightness}> }
+let lampDraft = null; // lampen som redigeres: { id?, name, lights: Set<id>, room }
+const openLamps = new Set(); // lamper som er åpnet, så pærene vises
+const masters = new Map(); // mastersliderne på siden som vises nå
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
@@ -69,6 +72,7 @@ const icons = {
   refresh: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 4v5h-5"/></svg>',
   gear: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>',
   plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
+  chevron: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>',
   back: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M15 18l-6-6 6-6"/></svg>',
 };
 
@@ -142,8 +146,10 @@ function renderLogin() {
 // ---------- Hovedvisning ----------
 
 function render() {
+  masters.clear();
   if (view === "settings") return renderSettings();
   if (view === "scene") return renderSceneEditor();
+  if (view === "lamp") return renderLampEditor();
   const errors = [];
   if (data?.status?.plejd?.error) errors.push("Plejd: " + data.status.plejd.error);
   if (data?.status?.hue?.error) errors.push("Hue: " + data.status.hue.error);
@@ -218,7 +224,8 @@ function roomCard(r, i) {
         ${r.lights.length ? `<label class="switch" aria-label="Alle lys i ${esc(r.name)}"><input type="checkbox" data-room="${i}" ${anyOn ? "checked" : ""}><span class="track"></span></label>` : ""}
       </div>
       ${r.scenes.length ? `<div class="chips">${r.scenes.map(sceneChip).join("")}</div>` : ""}
-      ${r.lights.map(lightRow).join("")}
+      ${roomItems(r).map((it) => (it.lamp ? lampRow(it.lamp, it.lights, "r:") : lightRow(it.light))).join("")}
+      ${r.lights.length > 1 ? `<button class="link-btn add-lamp" data-new-lamp="${i}">${icons.plus}Lag lampe av flere lys</button>` : ""}
     </section>`;
 }
 
@@ -235,6 +242,116 @@ function lightRow(l) {
 function findLight(id) {
   for (const r of data?.rooms ?? []) for (const l of r.lights) if (l.id === id) return l;
   return null;
+}
+
+// ---------- Lamper og mastersliders ----------
+// En lampe er flere lys (pærer) samlet under ett navn, med én slider for alle.
+
+const lampList = () => data?.lamps ?? [];
+const lampOf = (id) => lampList().find((x) => x.lights.includes(id)) ?? null;
+const lampRoom = (lamp) => data?.rooms?.find((r) => r.lights.some((l) => lamp.lights.includes(l.id))) ?? null;
+const pct = (v) => (v ? v + " %" : "Av");
+const liveLevel = (l) => (l.on ? (l.dimmable ? l.brightness ?? 100 : 100) : 0);
+const maxDim = (items) => items.reduce((m, x) => (x.dimmable ? Math.max(m, x.level) : m), 0);
+
+/** Deler lysene i lamper og enkeltlys, i samme rekkefølge som listen. */
+function groupByLamp(lights) {
+  const out = [], byLamp = new Map();
+  for (const l of lights) {
+    const lamp = lampOf(l.id);
+    if (!lamp) { out.push({ light: l }); continue; }
+    if (byLamp.has(lamp.id)) { byLamp.get(lamp.id).lights.push(l); continue; }
+    const g = { lamp, lights: [l] };
+    byLamp.set(lamp.id, g);
+    out.push(g);
+  }
+  return out;
+}
+
+/** Lysene i et rom. En lampe med pærer i flere rom vises bare i det første, med alle pærene. */
+function roomItems(r) {
+  return groupByLamp(r.lights)
+    .filter((it) => !it.lamp || lampRoom(it.lamp) === r)
+    .map((it) => (it.lamp ? { lamp: it.lamp, lights: it.lamp.lights.map(findLight).filter(Boolean) } : it));
+}
+
+/**
+ * Nye nivåer når en masterslider flyttes. Alle lys skaleres likt, så forholdet mellom dem beholdes,
+ * og det sterkeste lyset får verdien på slideren. Står alt av, får alle samme nivå.
+ * base: [{ id, dimmable, level }] slik lysene sto da du begynte å dra.
+ */
+function scaleLevels(base, v) {
+  const max = maxDim(base);
+  return base.map((b) => {
+    if (v === 0) return { ...b, level: 0 };
+    if (!b.dimmable) return { ...b, level: max === 0 || b.level > 0 ? 100 : 0 };
+    if (max === 0) return { ...b, level: v };
+    return { ...b, level: b.level ? Math.max(1, Math.round((b.level * v) / max)) : 0 };
+  });
+}
+
+function masterSlider(key, label, value) {
+  return `<input type="range" class="master" min="0" max="100" step="1" value="${value}" data-master="${esc(key)}" aria-label="${esc(label)}">`;
+}
+
+function bindMasters() {
+  app.querySelectorAll("[data-master]").forEach((el) => {
+    const key = el.dataset.master;
+    const m = masters.get(key);
+    if (!m) return;
+    let base = null;
+    const calc = () => scaleLevels((base ??= m.base()), Number(el.value));
+    el.oninput = () => {
+      app.querySelectorAll(`[data-mlvl="${CSS.escape(key)}"]`).forEach((t) => (t.textContent = pct(Number(el.value))));
+      m.preview(calc());
+    };
+    el.onchange = () => {
+      const levels = calc();
+      base = null;
+      m.commit(levels);
+    };
+  });
+  app.querySelectorAll("[data-lamp-open]").forEach((el) => {
+    el.onclick = () => {
+      const k = el.dataset.lampOpen;
+      if (openLamps.has(k)) openLamps.delete(k); else openLamps.add(k);
+      render();
+    };
+  });
+}
+
+/** Masterslider som styrer lysene med en gang (forsiden). */
+function liveMaster(key, lights) {
+  masters.set(key, {
+    lights,
+    // Lys med ukjent status røres ikke av slideren.
+    base: () => lights.filter((l) => l.on !== null).map((l) => ({ id: l.id, dimmable: l.dimmable, level: liveLevel(l) })),
+    preview: (levels) => {
+      for (const x of levels) {
+        if (x.level) app.querySelectorAll(`[data-dim="${CSS.escape(x.id)}"]`).forEach((s) => (s.value = x.level));
+      }
+    },
+    commit: (levels) => setLights(levels.map((x) => ({ id: x.id, on: x.level > 0, brightness: x.dimmable && x.level > 0 ? x.level : undefined }))),
+  });
+}
+
+function lampRow(lamp, lights, prefix) {
+  const key = prefix + lamp.id;
+  liveMaster(key, lights);
+  const known = lights.filter((l) => l.on !== null);
+  const value = maxDim(known.map((l) => ({ dimmable: l.dimmable, level: liveLevel(l) })));
+  const anyOn = lights.some((l) => l.on);
+  const open = openLamps.has(key);
+  return `
+    <div class="light lamp ${anyOn ? "on" : ""} ${known.length ? "" : "unknown"}">
+      <div class="name">
+        <button class="lamp-open ${open ? "open" : ""}" data-lamp-open="${esc(key)}" aria-expanded="${open}" aria-label="Vis pærene i ${esc(lamp.name)}">${icons.chevron}</button>
+        <span class="t">${esc(lamp.name)}</span><span class="badge">Lampe · ${lights.length} pærer</span>
+      </div>
+      <label class="switch" aria-label="${esc(lamp.name)}"><input type="checkbox" data-lamp-switch="${esc(key)}" ${anyOn ? "checked" : ""}><span class="track"></span></label>
+      ${known.some((l) => l.dimmable) ? `<div class="master-row">${masterSlider(key, "Lysstyrke " + lamp.name, value)}<span class="lvl" data-mlvl="${esc(key)}">${pct(value)}</span></div>` : ""}
+    </div>
+    ${open ? `<div class="bulbs">${lights.map(lightRow).join("")}<button class="link-btn" data-lamp-edit="${esc(lamp.id)}">Endre lampen</button></div>` : ""}`;
 }
 
 function bindHome() {
@@ -256,6 +373,19 @@ function bindHome() {
   app.querySelectorAll("[data-scene]").forEach((el) => {
     el.onclick = () => activateScene(el.dataset.scene, el.textContent);
   });
+  app.querySelectorAll("[data-lamp-switch]").forEach((el) => {
+    el.onchange = () => {
+      const { lights } = masters.get(el.dataset.lampSwitch);
+      setLights(lights.map((l) => ({ id: l.id, on: el.checked, brightness: l.dimmable ? l.brightness ?? 100 : undefined })));
+    };
+  });
+  app.querySelectorAll("[data-lamp-edit]").forEach((el) => {
+    el.onclick = () => openLampEditor(lampList().find((x) => x.id === el.dataset.lampEdit));
+  });
+  app.querySelectorAll("[data-new-lamp]").forEach((el) => {
+    el.onclick = () => openLampEditor(null, Number(el.dataset.newLamp));
+  });
+  bindMasters();
 }
 
 function setActiveScene(id) {
@@ -283,13 +413,20 @@ function activeSceneCard() {
     const now = currentAsScene(l);
     return now.on !== x.on || (now.on && l.dimmable && Math.abs((now.brightness ?? 100) - (x.brightness ?? 100)) > 1);
   });
+  liveMaster("s:scene", lights);
+  const value = maxDim(lights.filter((l) => l.on !== null).map((l) => ({ dimmable: l.dimmable, level: liveLevel(l) })));
   return `
     <section class="room active-scene">
       <div class="room-head">
         <h2>Valgt scene: ${esc(scene.name)}<span class="count">${lights.length} lys</span></h2>
         <button class="link-btn" id="close-active" style="margin-top:0">Lukk</button>
       </div>
-      ${lights.map(lightRow).join("")}
+      ${lights.some((l) => l.dimmable) ? `
+        <div class="master-block">
+          <div class="master-head"><span>Hele scenen</span><span class="lvl" data-mlvl="s:scene">${pct(value)}</span></div>
+          ${masterSlider("s:scene", "Lysstyrke for hele scenen", value)}
+        </div>` : ""}
+      ${groupByLamp(lights).map((it) => (it.lamp ? lampRow(it.lamp, it.lights, "s:") : lightRow(it.light))).join("")}
       <button class="primary wide" id="save-active" ${changed ? "" : "disabled"}>Lagre endringer i valgt scene</button>
       <p class="hint" style="margin:8px 0 10px">${changed ? "Du har endringer som ikke er lagret i scenen." : "Endre lysene over. Scenen endres først når du lagrer."}</p>
     </section>`;
@@ -357,6 +494,14 @@ function setLevel(id, level) {
   d.on = level > 0;
   d.brightness = d.on && l?.dimmable ? level : undefined;
 }
+/** Masterslider i sceneredigeringen. Hva den gjør, settes når siden bindes. */
+function draftMaster(key, lights) {
+  masters.set(key, {
+    lights,
+    base: () => lights.filter((l) => draft.lights.has(l.id)).map((l) => ({ id: l.id, dimmable: l.dimmable, level: levelOf(draft.lights.get(l.id)) })),
+  });
+}
+
 // Når et lys krysses av, foreslås nivået det har nå (eller 100 % hvis det er av).
 const suggested = (l) => ({ on: true, brightness: l.dimmable ? (l.on && l.brightness) || 100 : undefined });
 
@@ -364,7 +509,9 @@ function renderSceneEditor() {
   const rooms = data?.rooms ?? [];
   const included = rooms.flatMap((r) => r.lights).filter((l) => draft.lights.has(l.id));
   const dimmables = included.filter((l) => l.dimmable);
-  const avg = dimmables.length ? Math.round(dimmables.reduce((s, l) => s + levelOf(draft.lights.get(l.id)), 0) / dimmables.length) : 0;
+  const draftItems = (lights) => lights.filter((l) => draft.lights.has(l.id)).map((l) => ({ dimmable: l.dimmable, level: levelOf(draft.lights.get(l.id)) }));
+  const sceneValue = maxDim(draftItems(included));
+  draftMaster("scene", included);
   const row = (l) => {
     const d = draft.lights.get(l.id);
     const lvl = d ? levelOf(d) : 0;
@@ -376,6 +523,29 @@ function renderSceneEditor() {
           : `<button class="toggle ${d.on ? "is-on" : ""}" data-tog="${esc(l.id)}">${d.on ? "På" : "Av"}</button>`}
         ${d && l.dimmable ? `<input type="range" min="0" max="100" step="1" value="${lvl}" data-sdim="${esc(l.id)}" aria-label="Nivå ${esc(l.name)}">` : ""}
       </div>`;
+  };
+  // En lampe vises som én rad med egen masterslider. Pilen viser pærene hver for seg.
+  const lampBlock = (lamp, lights) => {
+    const key = "lamp:" + lamp.id;
+    const inc = lights.filter((l) => draft.lights.has(l.id));
+    const all = inc.length === lights.length;
+    draftMaster(key, inc);
+    const value = maxDim(draftItems(inc));
+    const anyOn = inc.some((l) => draft.lights.get(l.id).on);
+    const open = openLamps.has(key);
+    return `
+      <div class="light scene-light lamp ${inc.length ? "" : "excluded"}">
+        <div class="name">
+          <button class="lamp-open ${open ? "open" : ""}" data-lamp-open="${esc(key)}" aria-expanded="${open}" aria-label="Vis pærene i ${esc(lamp.name)}">${icons.chevron}</button>
+          <label class="inc"><input type="checkbox" data-lamp-inc="${esc(lamp.id)}" ${all ? "checked" : ""} ${inc.length && !all ? "data-partial" : ""}><span class="t">${esc(lamp.name)}</span></label>
+          <span class="badge">Lampe · ${lights.length} pærer</span>
+        </div>
+        ${!inc.length ? `<span class="muted-small">ikke med</span>`
+          : inc.some((l) => l.dimmable) ? `<span class="lvl" data-mlvl="${esc(key)}">${pct(value)}</span>`
+          : `<button class="toggle ${anyOn ? "is-on" : ""}" data-lamp-tog="${esc(key)}">${anyOn ? "På" : "Av"}</button>`}
+        ${inc.some((l) => l.dimmable) ? masterSlider(key, "Nivå " + lamp.name, value) : ""}
+      </div>
+      ${open ? `<div class="bulbs">${lights.map(row).join("")}</div>` : ""}`;
   };
   app.innerHTML = `
     <header class="top">
@@ -390,11 +560,11 @@ function renderSceneEditor() {
       <p class="hint" style="margin-top:10px">Kryss av lysene som skal være med, og still nivået. Lysene endres ikke mens du redigerer. Trykk «Prøv nå» for å se scenen. Navnet er det du sier til Siri.</p>
     </div>
     <div class="card global ${dimmables.length ? "" : "disabled"}">
-      <div class="room-head"><h2>Alle valgte lys</h2><span class="lvl" id="glvl">${dimmables.length ? avg + " %" : ""}</span></div>
+      <div class="room-head"><h2>Hele scenen</h2><span class="lvl" data-mlvl="scene">${dimmables.length ? pct(sceneValue) : ""}</span></div>
       ${dimmables.length
-        ? `<input type="range" min="0" max="100" step="1" value="${avg}" id="global" aria-label="Nivå for alle valgte lys">
-           <p class="hint">${included.length} lys valgt. Flytt for å sette samme nivå på alle.</p>`
-        : `<p class="hint">Velg lys under først.</p>`}
+        ? `${masterSlider("scene", "Nivå for hele scenen", sceneValue)}
+           <p class="hint">${included.length} lys valgt. Demp eller skru opp hele scenen. Forholdet mellom lysene beholdes.</p>`
+        : `<p class="hint">${included.length ? "Ingen av de valgte lysene kan dimmes." : "Velg lys under først."}</p>`}
     </div>
     ${rooms.map((r, i) => r.lights.length ? `
       <section class="room">
@@ -402,7 +572,7 @@ function renderSceneEditor() {
           <h2>${esc(r.name)}</h2>
           <label class="all"><input type="checkbox" data-room-inc="${i}" ${r.lights.every((l) => draft.lights.has(l.id)) ? "checked" : ""}>Alle</label>
         </div>
-        ${r.lights.map(row).join("")}
+        ${roomItems(r).map((it) => (it.lamp ? lampBlock(it.lamp, it.lights) : row(it.light))).join("")}
       </section>` : "").join("")}
     <div class="row-btns sticky">
       <button class="secondary" id="test">Prøv nå</button>
@@ -437,20 +607,42 @@ function renderSceneEditor() {
   };
   app.querySelectorAll("[data-sdim]").forEach((el) => {
     el.oninput = () => { setLevel(el.dataset.sdim, Number(el.value)); showLevel(el.dataset.sdim); };
+    el.onchange = () => render(); // oppdaterer mastersliderne
   });
   app.querySelectorAll("[data-tog]").forEach((el) => {
     el.onclick = () => { const d = draft.lights.get(el.dataset.tog); d.on = !d.on; render(); };
   });
-  document.getElementById("global")?.addEventListener("input", (e) => {
-    const v = Number(e.target.value);
-    document.getElementById("glvl").textContent = v + " %";
-    for (const l of dimmables) {
-      setLevel(l.id, v);
-      const s = app.querySelector(`[data-sdim="${CSS.escape(l.id)}"]`);
-      if (s) s.value = v;
-      showLevel(l.id);
-    }
+  app.querySelectorAll("[data-partial]").forEach((el) => (el.indeterminate = true));
+  app.querySelectorAll("[data-lamp-inc]").forEach((el) => {
+    el.onchange = () => {
+      const lamp = lampList().find((x) => x.id === el.dataset.lampInc);
+      for (const l of lamp.lights.map(findLight).filter(Boolean)) {
+        if (el.checked && !draft.lights.has(l.id)) draft.lights.set(l.id, suggested(l));
+        if (!el.checked) draft.lights.delete(l.id);
+      }
+      render();
+    };
   });
+  app.querySelectorAll("[data-lamp-tog]").forEach((el) => {
+    el.onclick = () => {
+      const { lights } = masters.get(el.dataset.lampTog);
+      const on = !lights.some((l) => draft.lights.get(l.id).on);
+      for (const l of lights) draft.lights.get(l.id).on = on;
+      render();
+    };
+  });
+  // Mastersliderne endrer bare scenen her, ikke lysene.
+  for (const m of masters.values()) {
+    m.preview = (levels) => {
+      for (const x of levels) {
+        setLevel(x.id, x.level);
+        app.querySelectorAll(`[data-sdim="${CSS.escape(x.id)}"]`).forEach((s) => (s.value = x.level));
+        showLevel(x.id);
+      }
+    };
+    m.commit = (levels) => { m.preview(levels); render(); };
+  }
+  bindMasters();
   const lightsList = () => [...draft.lights].map(([id, d]) => ({ id, on: d.on, brightness: d.on ? d.brightness : undefined }));
   document.getElementById("test").onclick = async () => {
     if (!draft.lights.size) return toast("Velg minst ett lys først");
@@ -476,6 +668,83 @@ function renderSceneEditor() {
       editMode = false;
       close();
       refresh();
+    } catch (err) { toast(err.message); }
+  });
+}
+
+// ---------- Lamper ----------
+
+function openLampEditor(lamp, roomIndex) {
+  const rooms = data?.rooms ?? [];
+  const room = roomIndex ?? (lamp ? rooms.indexOf(lampRoom(lamp)) : 0);
+  lampDraft = { id: lamp?.id, name: lamp?.name ?? "", lights: new Set(lamp?.lights ?? []), room: Math.max(0, room) };
+  view = "lamp";
+  render();
+  window.scrollTo(0, 0);
+}
+
+function renderLampEditor() {
+  const rooms = data?.rooms ?? [];
+  // Rommet lampen står i vises først.
+  const order = [rooms[lampDraft.room], ...rooms.filter((_, i) => i !== lampDraft.room)].filter((r) => r?.lights.length);
+  const row = (l) => {
+    const other = lampOf(l.id);
+    const elsewhere = other && other.id !== lampDraft.id ? other : null;
+    const picked = lampDraft.lights.has(l.id);
+    return `
+      <div class="light scene-light ${picked ? "" : "excluded"}">
+        <label class="name inc"><input type="checkbox" data-pick="${esc(l.id)}" ${picked ? "checked" : ""}><span class="t">${esc(l.name)}</span><span class="badge">${l.source === "hue" ? "Hue" : "Plejd"}</span></label>
+        ${elsewhere ? `<span class="muted-small">i ${esc(elsewhere.name)}</span>` : ""}
+      </div>`;
+  };
+  app.innerHTML = `
+    <header class="top">
+      <div style="display:flex;align-items:center;gap:10px">
+        <button class="icon-btn" id="back" aria-label="Tilbake">${icons.back}</button>
+        <h1>${lampDraft.id ? "Endre lampe" : "Ny lampe"}</h1>
+      </div>
+    </header>
+    <div class="card">
+      <label for="ln">Navn på lampen</label>
+      <input id="ln" type="text" maxlength="60" value="${esc(lampDraft.name)}" placeholder="F.eks. Taklampe stue" autocomplete="off">
+      <p class="hint" style="margin-top:10px">Kryss av pærene som sitter i lampen. Lampen får én slider som demper alle pærene samtidig, og pærene vises samlet under lampen. Et lys kan bare være i én lampe. Du kan også si navnet til Siri, f.eks. «${esc(lampDraft.name || "taklampe")} 40 prosent».</p>
+    </div>
+    ${order.map((r) => `
+      <section class="room">
+        <div class="room-head"><h2>${esc(r.name)}</h2></div>
+        ${r.lights.map(row).join("")}
+      </section>`).join("")}
+    <div class="row-btns sticky">
+      <button class="primary grow" id="save">Lagre lampe</button>
+    </div>
+    ${lampDraft.id ? `<button class="secondary wide danger" id="delete">Slett lampen</button>` : ""}
+  `;
+  const close = () => { view = "home"; lampDraft = null; render(); };
+  document.getElementById("back").onclick = close;
+  document.getElementById("ln").oninput = (e) => { lampDraft.name = e.target.value; };
+  app.querySelectorAll("[data-pick]").forEach((el) => {
+    el.onchange = () => {
+      if (el.checked) lampDraft.lights.add(el.dataset.pick); else lampDraft.lights.delete(el.dataset.pick);
+      el.closest(".light").classList.toggle("excluded", !el.checked);
+    };
+  });
+  document.getElementById("save").onclick = async (e) => {
+    if (!lampDraft.lights.size) return toast("Velg minst ett lys først");
+    e.target.disabled = true;
+    try {
+      const r = await api("/lamps/save", { method: "POST", body: { id: lampDraft.id, name: lampDraft.name, lights: [...lampDraft.lights] } });
+      data.lamps = r.lamps;
+      toast(`Lampen «${r.lamp.name}» er lagret`);
+      close();
+    } catch (err) { toast(err.message); e.target.disabled = false; }
+  };
+  document.getElementById("delete")?.addEventListener("click", async () => {
+    if (!confirm(`Slette lampen «${lampDraft.name}»? Pærene blir vanlige lys igjen.`)) return;
+    try {
+      const r = await api("/lamps/delete", { method: "POST", body: { id: lampDraft.id } });
+      data.lamps = r.lamps;
+      toast("Lampen er slettet");
+      close();
     } catch (err) { toast(err.message); }
   });
 }

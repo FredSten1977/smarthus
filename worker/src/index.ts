@@ -155,6 +155,41 @@ async function saveCustomScene(userId: string, input: { id?: string; name: strin
 
 class InputError extends Error {}
 
+// ---------- Lamper ----------
+// En lampe er flere lys (pærer) som hører sammen, f.eks. en taklampe med tre pærer.
+// Lamper er felles for alle brukere, akkurat som lysene. Et lys kan bare være i én lampe.
+
+interface Lamp {
+  id: string; // «lampe:<uuid>»
+  name: string;
+  lights: string[];
+}
+
+const getLamps = async () => (await store.getKv<Lamp[]>("lamps")) ?? [];
+
+async function saveLamp(input: { id?: string; name: string; lights: unknown[] }): Promise<Lamp> {
+  const name = input.name.trim().slice(0, 60);
+  if (!name) throw new InputError("Gi lampen et navn");
+  const lights = [...new Set(input.lights.filter((id): id is string => typeof id === "string" && /^(plejd|hue):/.test(id)))];
+  if (!lights.length) throw new InputError("Velg minst ett lys i lampen");
+  const lamps = await getLamps();
+  const key = name.toLocaleLowerCase("nb");
+  const existing = input.id ? lamps.find((l) => l.id === input.id) : undefined;
+  if (lamps.some((l) => l !== existing && l.name.toLocaleLowerCase("nb") === key)) {
+    throw new InputError(`Det finnes allerede en lampe som heter «${name}»`);
+  }
+  const lamp = { id: existing?.id ?? `lampe:${crypto.randomUUID()}`, name, lights };
+  // Lys som flyttes hit tas ut av lampen de var i. Lamper som blir tomme forsvinner.
+  const next = lamps
+    .filter((l) => l !== existing)
+    .map((l) => ({ ...l, lights: l.lights.filter((id) => !lights.includes(id)) }))
+    .filter((l) => l.lights.length);
+  next.push(lamp);
+  next.sort((a, b) => a.name.localeCompare(b.name, "nb"));
+  await store.setKv("lamps", next);
+  return lamp;
+}
+
 // ---------- Samlet oversikt ----------
 
 interface Light {
@@ -235,7 +270,8 @@ async function overview(userId: string) {
     r.lights.sort((a, b) => a.name.localeCompare(b.name, "nb"));
     r.scenes.sort((a, b) => a.name.localeCompare(b.name, "nb"));
   }
-  return { rooms: sorted, scenes: globalScenes, customScenes: await getCustomScenes(userId), status };
+  const [customScenes, lamps] = await Promise.all([getCustomScenes(userId), getLamps()]);
+  return { rooms: sorted, scenes: globalScenes, customScenes, lamps, status };
 }
 
 // ---------- Kommandoer ----------
@@ -287,7 +323,10 @@ async function recallScene(userId: string, id: string) {
 async function say(userId: string, text: string): Promise<string> {
   const o = await overview(userId);
   const scenes = [...o.customScenes, ...o.scenes, ...o.rooms.flatMap((r) => r.scenes)];
-  const intent = voice.parse(text, o.rooms, scenes);
+  // Lamper kan styres med navn, på samme måte som et rom.
+  const lightById = new Map(o.rooms.flatMap((r) => r.lights).map((l) => [l.id, l]));
+  const lampGroups = o.lamps.map((l) => ({ name: l.name, lights: l.lights.map((id) => lightById.get(id)).filter((x) => !!x) }));
+  const intent = voice.parse(text, o.rooms, scenes, lampGroups.filter((g) => g.lights.length));
   if (intent.kind === "scene") {
     await recallScene(userId, intent.scene.id);
   } else if (intent.kind === "save") {
@@ -446,6 +485,21 @@ async function handle(req: Request): Promise<Response> {
       const scenes = await getCustomScenes(userId);
       await store.setKv(scenesKey(userId), scenes.filter((s) => s.id !== body.id));
       return json({ ok: true });
+    }
+
+    if (path === "/lamps/save" && req.method === "POST") {
+      const lamp = await saveLamp({
+        id: typeof body.id === "string" ? body.id : undefined,
+        name: String(body.name ?? ""),
+        lights: Array.isArray(body.lights) ? body.lights : [],
+      });
+      return json({ ok: true, lamp, lamps: await getLamps() });
+    }
+
+    if (path === "/lamps/delete" && req.method === "POST") {
+      const lamps = (await getLamps()).filter((l) => l.id !== body.id);
+      await store.setKv("lamps", lamps);
+      return json({ ok: true, lamps });
     }
 
     // Talekommando. Svarer med ren tekst, så Siri-snarveien kan lese svaret rett opp.
