@@ -26,6 +26,8 @@ Bruker det offisielle *Remote Hue API*. Det krever en app registrert på develop
 ## Scener og talestyring
 
 - **Mine scener** lagres i KV (nøkkelen `custom_scenes`) og kan blande Hue- og Plejd-lys. De lages og endres i appen.
+- **Masterslider:** valgt scene (og sceneredigeringen) har en slider for hele scenen. Den skalerer alle lysene likt, så forholdet mellom dem beholdes, og det sterkeste lyset får verdien på slideren.
+- **Lamper** er flere lys (pærer) samlet under ett navn, med egen masterslider. De er felles for alle brukere og lagres i KV (nøkkelen `lamps`). Et lys kan bare være i én lampe. Lamper lages fra «Lag lampe av flere lys» i et rom, og kan styres med navn fra Siri.
 - **`/api/say`** tar imot en kommando på norsk (`{"text": "stue 30 prosent"}`) og svarer med ren tekst som Siri kan lese opp. Den forstår scenenavn, rom og lys med «på», «av», prosent, «lysere», «mørkere», «slå av alt» og «lagre scene <navn>». Tolkningen ligger i `worker/src/voice.ts`.
 - Oppskrift på Siri-snarveien står i appens innstillinger.
 

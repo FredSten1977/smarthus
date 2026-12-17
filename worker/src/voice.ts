@@ -81,7 +81,8 @@ function parseNumber(words: string[]): number | undefined {
   return undefined;
 }
 
-export function parse(text: string, rooms: VoiceRoom[], scenes: VoiceScene[]): Intent {
+/** groups er lamper: flere lys med ett navn. De tolkes som et rom. */
+export function parse(text: string, rooms: VoiceRoom[], scenes: VoiceScene[], groups: VoiceRoom[] = []): Intent {
   const words = normalize(text);
   if (!words.length) return { kind: "unknown" };
 
@@ -101,7 +102,7 @@ export function parse(text: string, rooms: VoiceRoom[], scenes: VoiceScene[]): I
   type Cand = { type: "scene" | "room" | "light"; m: Match; scene?: VoiceScene; room?: VoiceRoom; light?: VoiceLight };
   const cands: Cand[] = [];
   for (const s of scenes) { const m = findName(words, s.name); if (m) cands.push({ type: "scene", m, scene: s }); }
-  for (const r of rooms) { const m = findName(words, r.name); if (m) cands.push({ type: "room", m, room: r }); }
+  for (const r of [...rooms, ...groups]) { const m = findName(words, r.name); if (m) cands.push({ type: "room", m, room: r }); }
   for (const r of rooms) for (const l of r.lights) { const m = findName(words, l.name); if (m) cands.push({ type: "light", m, light: l }); }
 
   const rank = (c: Cand) => c.m.score * 10 + (c.type === "scene" ? (sceneWord ? 50 : 2) : c.type === "room" ? 1 : 0);
