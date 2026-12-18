@@ -73,6 +73,8 @@ const icons = {
   gear: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>',
   plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
   chevron: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>',
+  lamp: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4"/><path d="M5 14a7 7 0 0 1 14 0z"/><path d="M10 17.5a2 2 0 0 0 4 0"/></svg>',
+  sun: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>',
   back: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M15 18l-6-6 6-6"/></svg>',
 };
 
@@ -147,6 +149,11 @@ function renderLogin() {
 
 function render() {
   masters.clear();
+  renderView();
+  syncRanges();
+}
+
+function renderView() {
   if (view === "settings") return renderSettings();
   if (view === "scene") return renderSceneEditor();
   if (view === "lamp") return renderLampEditor();
@@ -178,7 +185,7 @@ function render() {
         </div>
       </div>
       ${data.customScenes?.length
-        ? `<div class="chips">${data.customScenes.map((s) => `<button class="chip mine ${editMode ? "editing" : ""} ${s.id === activeSceneId ? "active" : ""}" data-mine="${esc(s.id)}">${esc(s.name)}</button>`).join("")}</div>
+        ? `<div class="chips">${data.customScenes.map((s) => `<button class="chip mine ${editMode ? "editing" : ""} ${s.id === activeSceneId ? "active" : ""}" style="--sc:${sceneColor(s.id)}" data-mine="${esc(s.id)}">${esc(s.name)}</button>`).join("")}</div>
            ${editMode ? `<p class="hint">Trykk på en scene for å endre den.</p>` : ""}`
         : `<p class="hint">Trykk «Ny scene», velg lysene og still nivået for hvert av dem.</p>`}
       ${activeSceneCard()}
@@ -212,7 +219,18 @@ function render() {
 }
 
 function sceneChip(s) {
-  return `<button class="chip" data-scene="${esc(s.id)}">${esc(s.name)}</button>`;
+  return `<button class="chip scene" style="--sc:${sceneColor(s.id)}" data-scene="${esc(s.id)}">${esc(s.name)}</button>`;
+}
+
+// Hver scene får sin egen farge. Fargen følger plassen i listen, så scener ved siden av hverandre
+// alltid er ulike, og samme scene har samme farge overalt i appen.
+const SCENE_COLORS = ["#e4572e", "#2f80ed", "#17a398", "#d6457a", "#c98a10", "#43a047", "#0097a7", "#a24bd1", "#8d6e63", "#6d8f1f"];
+function sceneColor(id) {
+  const mine = data?.customScenes?.findIndex((s) => s.id === id) ?? -1;
+  if (mine >= 0) return SCENE_COLORS[mine % SCENE_COLORS.length];
+  const other = data?.scenes?.findIndex((s) => s.id === id) ?? -1;
+  // Scenene fra Hue og Plejd begynner et annet sted i paletten enn dine egne.
+  return SCENE_COLORS[(Math.max(0, other) + 5) % SCENE_COLORS.length];
 }
 
 function roomCard(r, i) {
@@ -290,8 +308,9 @@ function scaleLevels(base, v) {
   });
 }
 
-function masterSlider(key, label, value) {
-  return `<input type="range" class="master" min="0" max="100" step="1" value="${value}" data-master="${esc(key)}" aria-label="${esc(label)}">`;
+/** kind: "global" for hele scenen, "lamp" for en lampe. */
+function masterSlider(key, label, value, kind = "lamp") {
+  return `<input type="range" class="master ${kind}" min="0" max="100" step="1" value="${value}" data-master="${esc(key)}" aria-label="${esc(label)}">`;
 }
 
 function bindMasters() {
@@ -328,7 +347,7 @@ function liveMaster(key, lights) {
     base: () => lights.filter((l) => l.on !== null).map((l) => ({ id: l.id, dimmable: l.dimmable, level: liveLevel(l) })),
     preview: (levels) => {
       for (const x of levels) {
-        if (x.level) app.querySelectorAll(`[data-dim="${CSS.escape(x.id)}"]`).forEach((s) => (s.value = x.level));
+        if (x.level) app.querySelectorAll(`[data-dim="${CSS.escape(x.id)}"]`).forEach((s) => setRange(s, x.level));
       }
     },
     commit: (levels) => setLights(levels.map((x) => ({ id: x.id, on: x.level > 0, brightness: x.dimmable && x.level > 0 ? x.level : undefined }))),
@@ -346,12 +365,13 @@ function lampRow(lamp, lights, prefix) {
     <div class="light lamp ${anyOn ? "on" : ""} ${known.length ? "" : "unknown"}">
       <div class="name">
         <button class="lamp-open ${open ? "open" : ""}" data-lamp-open="${esc(key)}" aria-expanded="${open}" aria-label="Vis pærene i ${esc(lamp.name)}">${icons.chevron}</button>
-        <span class="t">${esc(lamp.name)}</span><span class="badge">Lampe · ${lights.length} pærer</span>
+        <span class="lamp-icon" aria-hidden="true">${icons.lamp}</span>
+        <span class="t">${esc(lamp.name)}<small>Lampe · ${lights.length} pærer</small></span>
       </div>
       <label class="switch" aria-label="${esc(lamp.name)}"><input type="checkbox" data-lamp-switch="${esc(key)}" ${anyOn ? "checked" : ""}><span class="track"></span></label>
       ${known.some((l) => l.dimmable) ? `<div class="master-row">${masterSlider(key, "Lysstyrke " + lamp.name, value)}<span class="lvl" data-mlvl="${esc(key)}">${pct(value)}</span></div>` : ""}
     </div>
-    ${open ? `<div class="bulbs">${lights.map(lightRow).join("")}<button class="link-btn" data-lamp-edit="${esc(lamp.id)}">Endre lampen</button></div>` : ""}`;
+    ${open ? `<div class="bulbs lamp-bulbs">${lights.map(lightRow).join("")}<button class="link-btn" data-lamp-edit="${esc(lamp.id)}">Endre lampen</button></div>` : ""}`;
 }
 
 function bindHome() {
@@ -416,15 +436,15 @@ function activeSceneCard() {
   liveMaster("s:scene", lights);
   const value = maxDim(lights.filter((l) => l.on !== null).map((l) => ({ dimmable: l.dimmable, level: liveLevel(l) })));
   return `
-    <section class="room active-scene">
+    <section class="room active-scene" style="--sc:${sceneColor(scene.id)}">
       <div class="room-head">
-        <h2>Valgt scene: ${esc(scene.name)}<span class="count">${lights.length} lys</span></h2>
+        <h2><span class="scene-dot"></span>Valgt scene: ${esc(scene.name)}<span class="count">${lights.length} lys</span></h2>
         <button class="link-btn" id="close-active" style="margin-top:0">Lukk</button>
       </div>
       ${lights.some((l) => l.dimmable) ? `
         <div class="master-block">
-          <div class="master-head"><span>Hele scenen</span><span class="lvl" data-mlvl="s:scene">${pct(value)}</span></div>
-          ${masterSlider("s:scene", "Lysstyrke for hele scenen", value)}
+          <div class="master-head"><span class="global-title">${icons.sun}Hele scenen</span><span class="lvl" data-mlvl="s:scene">${pct(value)}</span></div>
+          ${masterSlider("s:scene", "Lysstyrke for hele scenen", value, "global")}
         </div>` : ""}
       ${groupByLamp(lights).map((it) => (it.lamp ? lampRow(it.lamp, it.lights, "s:") : lightRow(it.light))).join("")}
       <button class="primary wide" id="save-active" ${changed ? "" : "disabled"}>Lagre endringer i valgt scene</button>
@@ -537,15 +557,14 @@ function renderSceneEditor() {
       <div class="light scene-light lamp ${inc.length ? "" : "excluded"}">
         <div class="name">
           <button class="lamp-open ${open ? "open" : ""}" data-lamp-open="${esc(key)}" aria-expanded="${open}" aria-label="Vis pærene i ${esc(lamp.name)}">${icons.chevron}</button>
-          <label class="inc"><input type="checkbox" data-lamp-inc="${esc(lamp.id)}" ${all ? "checked" : ""} ${inc.length && !all ? "data-partial" : ""}><span class="t">${esc(lamp.name)}</span></label>
-          <span class="badge">Lampe · ${lights.length} pærer</span>
+          <label class="inc"><input type="checkbox" data-lamp-inc="${esc(lamp.id)}" ${all ? "checked" : ""} ${inc.length && !all ? "data-partial" : ""}><span class="lamp-icon" aria-hidden="true">${icons.lamp}</span><span class="t">${esc(lamp.name)}<small>Lampe · ${lights.length} pærer</small></span></label>
         </div>
         ${!inc.length ? `<span class="muted-small">ikke med</span>`
           : inc.some((l) => l.dimmable) ? `<span class="lvl" data-mlvl="${esc(key)}">${pct(value)}</span>`
           : `<button class="toggle ${anyOn ? "is-on" : ""}" data-lamp-tog="${esc(key)}">${anyOn ? "På" : "Av"}</button>`}
         ${inc.some((l) => l.dimmable) ? masterSlider(key, "Nivå " + lamp.name, value) : ""}
       </div>
-      ${open ? `<div class="bulbs">${lights.map(row).join("")}</div>` : ""}`;
+      ${open ? `<div class="bulbs lamp-bulbs">${lights.map(row).join("")}</div>` : ""}`;
   };
   app.innerHTML = `
     <header class="top">
@@ -559,10 +578,10 @@ function renderSceneEditor() {
       <input id="sn" type="text" maxlength="60" value="${esc(draft.name)}" placeholder="F.eks. Kino eller Middag" autocomplete="off">
       <p class="hint" style="margin-top:10px">Kryss av lysene som skal være med, og still nivået. Lysene endres ikke mens du redigerer. Trykk «Prøv nå» for å se scenen. Navnet er det du sier til Siri.</p>
     </div>
-    <div class="card global ${dimmables.length ? "" : "disabled"}">
-      <div class="room-head"><h2>Hele scenen</h2><span class="lvl" data-mlvl="scene">${dimmables.length ? pct(sceneValue) : ""}</span></div>
+    <div class="card global ${dimmables.length ? "" : "disabled"}" ${draft.id ? `style="--sc:${sceneColor(draft.id)}"` : ""}>
+      <div class="room-head"><h2 class="global-title">${icons.sun}Hele scenen</h2><span class="lvl" data-mlvl="scene">${dimmables.length ? pct(sceneValue) : ""}</span></div>
       ${dimmables.length
-        ? `${masterSlider("scene", "Nivå for hele scenen", sceneValue)}
+        ? `${masterSlider("scene", "Nivå for hele scenen", sceneValue, "global")}
            <p class="hint">${included.length} lys valgt. Demp eller skru opp hele scenen. Forholdet mellom lysene beholdes.</p>`
         : `<p class="hint">${included.length ? "Ingen av de valgte lysene kan dimmes." : "Velg lys under først."}</p>`}
     </div>
@@ -636,7 +655,7 @@ function renderSceneEditor() {
     m.preview = (levels) => {
       for (const x of levels) {
         setLevel(x.id, x.level);
-        app.querySelectorAll(`[data-sdim="${CSS.escape(x.id)}"]`).forEach((s) => (s.value = x.level));
+        app.querySelectorAll(`[data-sdim="${CSS.escape(x.id)}"]`).forEach((s) => setRange(s, x.level));
         showLevel(x.id);
       }
     };
@@ -769,7 +788,7 @@ async function setLights(cmds) {
 }
 
 async function refresh(force = false) {
-  if (busy) return;
+  if (busy || drag) return; // ikke tegn siden på nytt midt i et drag
   busy = true;
   if (view === "home") render();
   try {
@@ -964,6 +983,79 @@ function schedulePoll() {
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible" && view === "home" && me && data) refresh();
 });
+
+// ---------- Sliderne ----------
+// Sliderne er tegnet selv (se style.css). Fyllet følger verdien gjennom --f (0 til 1).
+
+function fillRange(el) {
+  const min = Number(el.min) || 0, max = Number(el.max) || 100;
+  el.style.setProperty("--f", String((Number(el.value) - min) / (max - min || 1)));
+}
+function setRange(el, v) {
+  el.value = v;
+  fillRange(el);
+}
+
+// Etter hver tegning: fyll riktig, og la samme endring bare sendes én gang
+// (både telefonens egen slider og trykk-på-sporet under kan melde den).
+function syncRanges() {
+  app.querySelectorAll('input[type="range"]').forEach((el) => {
+    fillRange(el);
+    const fn = el.onchange;
+    if (!fn) return;
+    let last = null, at = 0;
+    el.onchange = (e) => {
+      const now = performance.now();
+      if (el.value === last && now - at < 1500) return;
+      last = el.value;
+      at = now;
+      fn.call(el, e);
+    };
+  });
+}
+document.addEventListener("input", (e) => {
+  if (e.target instanceof HTMLInputElement && e.target.type === "range") fillRange(e.target);
+}, true);
+
+// Lettere å få tak i sliderne med fingeren: trykk hvor som helst på sporet for å hoppe dit,
+// eller dra sidelengs fra hvor som helst. Dra opp eller ned ruller siden som før.
+let drag = null;
+function rangeValueAt(el, x) {
+  const r = el.getBoundingClientRect();
+  const thumb = parseFloat(getComputedStyle(el).getPropertyValue("--thumb")) || 28;
+  const f = Math.min(1, Math.max(0, (x - r.left - thumb / 2) / (r.width - thumb)));
+  const min = Number(el.min) || 0, max = Number(el.max) || 100, step = Number(el.step) || 1;
+  return Math.round((min + f * (max - min)) / step) * step;
+}
+function dragTo(x) {
+  const v = String(rangeValueAt(drag.el, x));
+  if (drag.el.value === v) return;
+  drag.el.value = v;
+  drag.el.dispatchEvent(new Event("input", { bubbles: true }));
+}
+function endDrag(e, cancelled) {
+  if (!drag || e.pointerId !== drag.id) return;
+  const d = drag;
+  if (!cancelled && !d.moving && Math.hypot(e.clientX - d.x, e.clientY - d.y) < 10) dragTo(e.clientX); // et trykk
+  drag = null;
+  if (d.el.value !== d.start && (d.moving || !cancelled)) d.el.dispatchEvent(new Event("change", { bubbles: true }));
+}
+app.addEventListener("pointerdown", (e) => {
+  const el = e.target;
+  if (!(el instanceof HTMLInputElement) || el.type !== "range" || e.pointerType === "mouse" || el.disabled) return;
+  drag = { el, id: e.pointerId, x: e.clientX, y: e.clientY, start: el.value, moving: false };
+});
+window.addEventListener("pointermove", (e) => {
+  if (!drag || e.pointerId !== drag.id) return;
+  if (!drag.moving) {
+    const dx = Math.abs(e.clientX - drag.x), dy = Math.abs(e.clientY - drag.y);
+    if (dx < 6 || dx < dy) return;
+    drag.moving = true;
+  }
+  dragTo(e.clientX);
+});
+window.addEventListener("pointerup", (e) => endDrag(e, false));
+window.addEventListener("pointercancel", (e) => endDrag(e, true));
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 schedulePoll();
