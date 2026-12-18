@@ -10,6 +10,9 @@
   --on-glow: #fff3d9;
   --danger: #b3261e;
   --ok: #2e7d4f;
+  --lamp: #5b5bd6;
+  --lamp-bg: #eeeefc;
+  --rail: #e3ded2;
   --radius: 18px;
   color-scheme: light;
 }
@@ -26,6 +29,9 @@
     --on-glow: #2f2717;
     --danger: #ff8a80;
     --ok: #7fd3a0;
+    --lamp: #9d9dfb;
+    --lamp-bg: #23243a;
+    --rail: #323843;
     color-scheme: dark;
   }
 }
@@ -94,7 +100,7 @@ section.room {
   background: var(--line);
 }
 .light.on .name::before { background: var(--accent); box-shadow: 0 0 0 4px var(--on-glow); }
-.light input[type=range] { grid-column: 1 / -1; width: 100%; accent-color: var(--accent); height: 28px; }
+.light > input[type=range] { grid-column: 1 / -1; }
 .light.unknown { opacity: 0.6; }
 
 .switch { position: relative; width: 52px; height: 32px; flex: none; }
@@ -164,7 +170,6 @@ form.say button { margin-top: 0; }
   font: inherit; font-size: 14px; font-weight: 600; padding: 8px 6px; cursor: pointer; margin-top: 12px;
 }
 .link-btn svg { width: 18px; height: 18px; }
-.chip.mine { background: var(--on-glow); border-color: var(--accent); }
 .chip.mine.editing { border-style: dashed; }
 .hint { color: var(--muted); font-size: 14px; margin: 4px 4px 0; }
 .card .hint { margin: 0; }
@@ -180,7 +185,6 @@ code { font-size: 13px; }
 .scene-light .lvl, .global .lvl { font-size: 14px; font-weight: 600; min-width: 44px; text-align: right; font-variant-numeric: tabular-nums; }
 .toggle { font: inherit; font-size: 14px; font-weight: 600; border-radius: 999px; padding: 6px 14px; border: 1px solid var(--line); background: var(--surface-2); color: var(--text); cursor: pointer; }
 .toggle.is-on { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
-.global input[type=range] { width: 100%; accent-color: var(--accent); height: 32px; margin: 4px 0; }
 .global.disabled { opacity: 0.7; }
 .room-head label.all { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 14px; color: var(--muted); cursor: pointer; }
 .room-head label.all input { width: 18px; height: 18px; accent-color: var(--accent); margin: 0; }
@@ -188,8 +192,7 @@ code { font-size: 13px; }
 .row-btns.sticky button { margin-top: 0; }
 .grow { flex: 1; }
 
-.chip.mine.active { background: var(--accent); color: var(--accent-text); }
-section.active-scene { border-color: var(--accent); margin-top: 12px; }
+section.active-scene { margin-top: 12px; }
 section.active-scene button.wide { margin-top: 10px; }
 
 .user-row { display: flex; align-items: center; justify-content: space-between; padding: 10px 0; border-top: 1px solid var(--line); }
@@ -208,10 +211,104 @@ section.active-scene button.wide { margin-top: 10px; }
 .light .name label.inc { display: flex; align-items: center; gap: 8px; min-width: 0; margin: 0; }
 .master-row { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; }
 .master-row input[type=range] { flex: 1; min-width: 0; }
-input.master { width: 100%; accent-color: var(--accent); height: 32px; }
 .master-row .lvl, .master-head .lvl { font-size: 14px; font-weight: 600; min-width: 44px; text-align: right; font-variant-numeric: tabular-nums; }
 .bulbs { margin-left: 12px; padding-left: 12px; border-left: 2px solid var(--line); margin-bottom: 6px; }
 .bulbs .link-btn { margin: 0 0 4px; padding-left: 0; }
 .master-block { border-top: 1px solid var(--line); padding: 10px 0 4px; }
 .master-head { display: flex; justify-content: space-between; align-items: center; font-weight: 600; font-size: 15px; }
 .link-btn.add-lamp { margin-top: 0; padding-left: 0; color: var(--muted); }
+
+/* ---------- Scenefarger ----------
+   Hver scene har sin egen farge i --sc (settes i app.js). */
+.chip.scene, .chip.mine {
+  --sc: var(--accent);
+  display: inline-flex; align-items: center; gap: 8px; font-weight: 600;
+  border: 1.5px solid color-mix(in srgb, var(--sc) 55%, var(--line));
+  background: color-mix(in srgb, var(--sc) 13%, var(--surface));
+}
+.chip.scene::before, .chip.mine::before {
+  content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--sc); flex: none;
+}
+.chip.scene:active, .chip.mine:active { background: color-mix(in srgb, var(--sc) 30%, var(--surface)); border-color: var(--sc); color: var(--text); }
+.chip.mine.active { background: var(--sc); border-color: var(--sc); color: #fff; }
+.chip.mine.active::before { background: #fff; }
+.chip.mine.editing { border-style: dashed; }
+section.active-scene { --sc: var(--accent); border: 2px solid var(--sc); }
+.scene-dot { display: inline-block; width: 12px; height: 12px; border-radius: 50%; background: var(--sc); margin-right: 8px; vertical-align: 1px; }
+section.active-scene button.primary { background: var(--sc); border-color: var(--sc); color: #fff; }
+
+/* ---------- Lamper: tydelig merket som én enhet ---------- */
+.light.lamp {
+  background: var(--lamp-bg); border: 1.5px solid color-mix(in srgb, var(--lamp) 45%, transparent);
+  border-radius: 14px; padding: 10px 12px; margin: 8px 0;
+}
+.light.lamp + .light, .lamp-bulbs + .light { border-top: 0; }
+.light.lamp .name .t { display: flex; flex-direction: column; line-height: 1.2; font-weight: 700; }
+.light.lamp .name .t small { font-size: 12px; font-weight: 600; color: var(--lamp); }
+.lamp-icon {
+  width: 34px; height: 34px; border-radius: 10px; flex: none; display: grid; place-items: center;
+  background: color-mix(in srgb, var(--lamp) 18%, transparent); color: var(--lamp);
+}
+.lamp-icon svg { width: 20px; height: 20px; }
+.light.lamp.on .lamp-icon { background: var(--accent); color: var(--accent-text); box-shadow: 0 0 0 4px var(--on-glow); }
+.light.lamp .lamp-open, .light.lamp.on .lamp-open { color: var(--lamp); }
+.light.lamp.excluded { opacity: 0.6; }
+.lamp-bulbs { border-left: 3px solid var(--lamp); margin: -4px 0 10px 18px; }
+.light.lamp .switch input:checked + .track { background: var(--lamp); border-color: var(--lamp); }
+
+/* ---------- Sliderne ----------
+   Høyt trykkområde (44 px) og stort håndtak. Tre typer:
+   enkeltlys = tynn og rolig, lampe = lampefarge, hele scenen = tykk med lysgradient. */
+input[type=range] {
+  --thumb: 28px; --track: 8px; --fill: var(--accent); --f: 0.5;
+  --stop: calc(var(--thumb) / 2 + (100% - var(--thumb)) * var(--f));
+  -webkit-appearance: none; appearance: none; background: transparent;
+  width: 100%; height: 44px; margin: 0; padding: 0; cursor: pointer;
+  touch-action: pan-y; -webkit-tap-highlight-color: transparent;
+}
+input[type=range]:focus { outline: none; }
+input[type=range]::-webkit-slider-runnable-track {
+  height: var(--track); border-radius: 999px;
+  background: linear-gradient(to right, var(--fill) 0 var(--stop), var(--rail) var(--stop));
+}
+input[type=range]::-webkit-slider-thumb {
+  -webkit-appearance: none; appearance: none;
+  width: var(--thumb); height: var(--thumb); border-radius: 50%;
+  margin-top: calc((var(--track) - var(--thumb)) / 2);
+  background: #fff; border: 2px solid var(--fill);
+  box-shadow: 0 2px 6px rgba(0,0,0,0.25);
+}
+input[type=range]::-moz-range-track { height: var(--track); border-radius: 999px; background: var(--rail); }
+input[type=range]::-moz-range-progress { height: var(--track); border-radius: 999px; background: var(--fill); }
+input[type=range]::-moz-range-thumb {
+  width: var(--thumb); height: var(--thumb); border-radius: 50%; box-sizing: border-box;
+  background: #fff; border: 2px solid var(--fill); box-shadow: 0 2px 6px rgba(0,0,0,0.25);
+}
+input[type=range]:focus-visible::-webkit-slider-thumb { outline: 3px solid var(--text); outline-offset: 2px; }
+
+/* Lampe: litt kraftigere, i lampefargen */
+input.master.lamp { --thumb: 30px; --track: 12px; --fill: var(--lamp); }
+.master-row { margin-top: 2px; }
+
+/* Hele scenen: tykk skinne med gradient fra dempet til fullt lys, stort håndtak med ring */
+input.master.global { --thumb: 38px; --track: 18px; --fill: var(--sc, var(--accent)); height: 52px; }
+input.master.global::-webkit-slider-runnable-track {
+  background:
+    linear-gradient(to right, transparent var(--stop), var(--rail) var(--stop)),
+    linear-gradient(to right, #6b4a12, #e8a33d 55%, #ffe39a);
+  box-shadow: inset 0 1px 2px rgba(0,0,0,0.2);
+}
+input.master.global::-moz-range-progress { background: linear-gradient(to right, #6b4a12, #e8a33d 55%, #ffe39a); }
+input.master.global::-webkit-slider-thumb { border-width: 4px; box-shadow: 0 0 0 5px color-mix(in srgb, var(--fill) 25%, transparent), 0 3px 8px rgba(0,0,0,0.3); }
+input.master.global::-moz-range-thumb { border-width: 4px; box-shadow: 0 0 0 5px color-mix(in srgb, var(--fill) 25%, transparent), 0 3px 8px rgba(0,0,0,0.3); }
+
+.global-title { display: inline-flex; align-items: center; gap: 8px; }
+.global-title svg { width: 20px; height: 20px; color: var(--sc, var(--accent)); }
+.master-block {
+  border-top: 0; border-radius: 14px; padding: 12px 14px 6px; margin: 4px 0 10px;
+  background: color-mix(in srgb, var(--sc, var(--accent)) 12%, var(--surface));
+}
+.card.global { background: color-mix(in srgb, var(--sc, var(--accent)) 10%, var(--surface)); border: 2px solid color-mix(in srgb, var(--sc, var(--accent)) 50%, var(--line)); }
+.master-head .lvl, .global .lvl { font-size: 18px; }
+/* Slideren til et lys som er av, er grå, så det er lett å se hva som lyser */
+.light:not(.on):not(.scene-light) > input[type=range] { --fill: var(--muted); }
